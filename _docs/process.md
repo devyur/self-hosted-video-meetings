@@ -48,7 +48,7 @@ file. It doesn't groom, implement or test itself.
 - Don't skip grooming.
 - The engineer doesn't close the issue; QA doesn't fix code.
 - The orchestrator closes an issue only after QA posts PASS (or the owner confirms a human
-  check).
+  check), then pushes `main` to GitHub. Other roles commit but don't push.
 - Stop condition: the next issue has the `needs-human-check` label, or the backlog is empty.
   Don't start a `needs-human-check` issue in an unattended loop; report and wait for the owner.
 

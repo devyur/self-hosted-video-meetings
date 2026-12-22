@@ -8,7 +8,11 @@ npm run dev        # http://localhost:5173 opens the host dashboard
 npm test           # unit and UI tests (Vitest and Testing Library)
 npm run typecheck
 npm run build
+npm run e2e        # browser tests in real Chrome with a fake camera (Playwright)
+npm run screenshots  # main screens at PC and phone sizes, into screenshots/
 ```
+
+Playwright needs its browser once: `npx playwright install chromium`.
 
 ## Try it
 

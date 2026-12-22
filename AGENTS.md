@@ -31,7 +31,8 @@ tools in npm scripts, or Unix paths.
 - `openapi.yaml` is the contract between frontend and backend. Change it in the same commit
   as any API change, and keep the frontend's services types in step.
 - In the frontend, only `src/services` talks to the backend. `boundary.test.ts` enforces it.
-- Don't add a dependency without asking.
+- Don't add a dependency without asking. Libraries named in `_docs/stack.md`, or in a groomed
+  issue's constraints, count as approved.
 - Never commit real IP addresses, Tailscale machine or tailnet names, or personal emails. Use
   placeholders such as `my-pc.example-tailnet.ts.net`.
 - Make focused, regular commits. Explain decisions in the commit message, and reference the
