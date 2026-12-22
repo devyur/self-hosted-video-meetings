@@ -9,7 +9,8 @@ chat and file sharing; files stay on the host PC.
 
 - Design and frontend: done, running on a mock backend (`frontend/`).
 - API contract: `openapi.yaml`.
-- Backend: project set up, no server yet (`backend/`). Work is tracked in
+- Backend: server starts on its two ports with health checks; no meeting features yet
+  (`backend/`). Work is tracked in
   [GitHub issues](../../issues).
 
 ## Where to look
@@ -20,7 +21,7 @@ chat and file sharing; files stay on the host PC.
 | `_docs/specs.md` | Specification: features, connectivity, architecture, security |
 | `openapi.yaml` | The API between the browser app and the host server |
 | `frontend/` | React + TypeScript app; see `frontend/README.md` to run it |
-| `backend/` | Node.js + TypeScript server, set up but no server yet; see `backend/README.md` |
+| `backend/` | Node.js + TypeScript server (two ports, health checks so far); see `backend/README.md` |
 
 ## Run the frontend
 
