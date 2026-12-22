@@ -14,8 +14,9 @@ export default defineConfig({
     allowedHosts: ['.ts.net'],
     fs: {
       // The mock backend imports the meeting rules from ../backend/src/shared (#3). Vite
-      // serves only files inside frontend/ by default, so allow that one folder as well;
-      // the first entry keeps Vite's default.
+      // would serve them through that import anyway; this allows the folder explicitly
+      // (direct /@fs/ requests too) and nothing else outside frontend/. The first entry
+      // keeps Vite's default.
       allow: [searchForWorkspaceRoot(process.cwd()), path.resolve(import.meta.dirname, '../backend/src/shared')],
     },
   },

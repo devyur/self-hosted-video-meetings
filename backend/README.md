@@ -70,7 +70,8 @@ src/
   cli.ts          load config, start, print the start lines, handle Ctrl+C / SIGTERM
   config.ts       loadConfig: environment variables to a config (a pure function)
   server.ts       startServer: data folder, one Fastify instance per port, stop()
-  shared/         meeting rules used by the server and by the frontend's mock (rules.ts):
+  shared/         meeting rules (rules.ts), used by the frontend's mock now and by the
+                  server's endpoints from #6 on:
                   browser-safe, imports nothing outside itself; boundary.test.ts checks
                   that. Its tests run with this folder's npm test
   *.test.ts       tests next to the code they test

@@ -26,15 +26,18 @@ Decided on 2026-12-21. Change it only with the owner's agreement, and record the
   `.ts` extensions in imports, which would get in the way of sharing code with the frontend
   (#3). Approved 2026-12-22.
 - **Shared rules** (#3): the meeting rules (limits, name and chat checks, file names, quotas,
-  join tokens, temporary-room timing) live in `backend/src/shared/rules.ts`. The server
-  imports them like any other source file; the frontend's mock imports them by relative path
-  (`../../../../backend/src/shared/rules`). Why this way:
+  join tokens, temporary-room timing) live in `backend/src/shared/rules.ts`. The frontend's
+  mock imports them by relative path (`../../../../backend/src/shared/rules`); the server
+  will import them like any other source file once its endpoints exist (#6 on). Why this way:
   - The backend build, its configs and the `dist/index.js` entry stay as they are; the
     rules are compiled into `dist/shared/` with everything else.
   - No packages, workspaces, path aliases or build steps.
   - One Vitest (the backend's `npm test`) runs the rules' tests.
-  - Vite's dev server serves only `frontend/` by default, so `frontend/vite.config.ts` adds
-    `backend/src/shared` (and nothing else from `backend/`) to `server.fs.allow`.
+  - `frontend/vite.config.ts` adds `backend/src/shared` (and nothing else from `backend/`)
+    to the dev server's `server.fs.allow`. Vite already serves a file outside `frontend/`
+    once an imported module reaches it, so the app loads either way; the entry allows the
+    folder explicitly, so a direct `/@fs/...` request for it also works, while the rest of
+    `backend/` stays refused.
 
   Rejected:
   - A root `shared/` folder: the backend build would need `rootDir: ".."`, moving the entry

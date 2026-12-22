@@ -50,7 +50,8 @@ tools in npm scripts, or Unix paths.
   as any API change, and keep the frontend's services types in step.
 - In the frontend, only `src/services` talks to the backend. `boundary.test.ts` enforces it.
 - Meeting rules (limits, name checks, file names, quotas, join tokens, temporary-room timing)
-  live in `backend/src/shared/rules.ts`, used by both the server and the frontend's mock.
+  live in `backend/src/shared/rules.ts`. The frontend's mock uses them now; the server's
+  endpoints will from #6 on.
   Change them there; never copy them into the mock or the server. Files in that folder
   import nothing from outside it and use no Node-only APIs (`node:` modules, `process`,
   `Buffer`, `require`), since the browser loads them too. `backend/src/shared/boundary.test.ts`

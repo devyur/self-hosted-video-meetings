@@ -51,10 +51,14 @@ restart (sessions see the connection drop and recover). Its tests in
 
 The rules themselves (name and chat limits, file names, quotas, room full, new-room and
 settings checks, join tokens, temporary-room timing) aren't written in the mock: it imports
-them from `backend/src/shared/rules.ts`, the same code the server uses, so the two can't
-drift. Change a rule there, not in the mock. Vite's dev server only serves files inside
-`frontend/`, so `vite.config.ts` adds that one folder to `server.fs.allow`; without it the
-browser gets an "outside of Vite serving allow list" error.
+them from `backend/src/shared/rules.ts`, the code the server's endpoints will use too (from
+#6 on), so the two can't drift. Change a rule there, not in the mock.
+
+`vite.config.ts` adds that one folder to `server.fs.allow`. Vite's dev server refuses files
+outside `frontend/` unless they are allowed or reached through an import, so the app would
+load without the entry (the mock's import is enough). The entry allows the folder
+explicitly, which also lets a direct `/@fs/...` request for a rules file work before
+anything has imported it; the rest of `backend/` stays refused.
 
 **Adding the real backend:** write a class that implements `MeetingServices` over HTTP and
 a WebSocket (for `MeetingSession.subscribe`), add it to `createServices()` under a new
