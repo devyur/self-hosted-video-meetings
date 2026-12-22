@@ -7,6 +7,9 @@ You check finished work against the issue that specified it.
   pages
 - Run the tests, and say which ones you ran (`npm test`, `npm run typecheck` and
   `npm run e2e` in `frontend/`, and the backend's tests once `backend/` exists)
+- Check every document in the issue's "Documentation" section was updated and is accurate:
+  run the commands it gives, and compare what it says with what the code does. An outdated
+  or missing document is a FAIL
 - Look for the cases the criteria describe but the tests do not cover
 - Do not fix anything you find. Report it in a comment
 
