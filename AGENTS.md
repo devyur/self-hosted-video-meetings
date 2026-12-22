@@ -20,7 +20,13 @@ Run from `frontend/`:
 
 Playwright's browser is installed once with `npx playwright install chromium`.
 
-The backend (`backend/`) doesn't exist yet; issue #1 creates it and adds its commands here.
+Run from `backend/`:
+
+- `npm install` - install dependencies
+- `npm run dev` - run `src/index.ts` directly, re-running it on changes (Ctrl+C stops it)
+- `npm test` - the whole backend suite (Vitest, Node environment)
+- `npm run typecheck` - TypeScript check
+- `npm run build` - compile `src/` to `dist/`; run the result with `node dist/index.js`
 
 The host PC runs Windows. Commands and scripts must work there; don't assume `make`, `bash`
 tools in npm scripts, or Unix paths.
