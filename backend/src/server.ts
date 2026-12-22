@@ -1,0 +1,189 @@
+import { mkdir, stat } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { HOST_PORT_VAR, PARTICIPANT_PORT_VAR, type ServerConfig } from './config.js';
+
+/**
+ * Both ports listen on the loopback address only. Fixed in code on purpose: `tailscale serve`
+ * reaches the participant port here, and the host port must never be reachable from outside
+ * the PC (spec sections 5 and 8). `localhost` is not used because it can resolve to ::1.
+ */
+export const BIND_ADDRESS = '127.0.0.1';
+
+export type PortName = 'participant' | 'host';
+
+export interface RouteInfo {
+  method: string | string[];
+  url: string;
+}
+
+export interface AppOptions {
+  /** Called for every route the app registers; tests use it to list the routes. */
+  onRoute?: (route: RouteInfo) => void;
+}
+
+const healthSchema = {
+  response: {
+    200: {
+      type: 'object',
+      required: ['status', 'port'],
+      additionalProperties: false,
+      properties: {
+        status: { type: 'string', const: 'ok' },
+        port: { type: 'string', enum: ['participant', 'host'] },
+      },
+    },
+  },
+} as const;
+
+function createApp(options: AppOptions): FastifyInstance {
+  const app = Fastify({
+    logger: false,
+    // On close, drop keep-alive connections that are idle, so stopping never waits for them.
+    forceCloseConnections: 'idle',
+  });
+  const { onRoute } = options;
+  if (onRoute) app.addHook('onRoute', (route) => onRoute({ method: route.method, url: route.url }));
+  return app;
+}
+
+/**
+ * The participant port: the meeting app, rooms, session and media (later issues). Published
+ * by `tailscale serve`, so it must never get a `/api/host` route. Separate Fastify instances
+ * per port mean a route can't end up on both by accident.
+ */
+export function buildParticipantApp(options: AppOptions = {}): FastifyInstance {
+  const app = createApp(options);
+  app.get('/api/health', { schema: healthSchema }, async () => ({
+    status: 'ok',
+    port: 'participant',
+  }));
+  return app;
+}
+
+/** The host port: the dashboard and `/api/host`. Loopback only, never published. */
+export function buildHostApp(options: AppOptions = {}): FastifyInstance {
+  const app = createApp(options);
+  app.get('/api/host/health', { schema: healthSchema }, async () => ({
+    status: 'ok',
+    port: 'host',
+  }));
+  return app;
+}
+
+export interface BoundAddress {
+  address: string;
+  family: string;
+  port: number;
+  url: string;
+}
+
+export interface RunningServer {
+  participant: BoundAddress;
+  host: BoundAddress;
+  dataDir: string;
+  /** Closes both ports. Safe to call more than once. */
+  stop(): Promise<void>;
+}
+
+/** A start failure with a message meant for the person running the server. */
+export class StartError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StartError';
+  }
+}
+
+const portVars: Record<PortName, string> = {
+  participant: PARTICIPANT_PORT_VAR,
+  host: HOST_PORT_VAR,
+};
+
+/**
+ * Creates the data folder, then starts both ports. If anything fails, nothing is left
+ * listening and the error is a `StartError`.
+ */
+export async function startServer(config: ServerConfig): Promise<RunningServer> {
+  if (config.participantPort !== 0 && config.participantPort === config.hostPort) {
+    throw new StartError(
+      `The participant and host ports must differ, but both are ${config.participantPort}.`,
+    );
+  }
+  await ensureDataDir(config.dataDir);
+
+  const participantApp = buildParticipantApp();
+  const hostApp = buildHostApp();
+  const closeBoth = () =>
+    Promise.all([participantApp.close(), hostApp.close()]).then(() => undefined);
+
+  let participant: BoundAddress;
+  let host: BoundAddress;
+  try {
+    participant = await listen(participantApp, 'participant', config.participantPort);
+    host = await listen(hostApp, 'host', config.hostPort);
+  } catch (error) {
+    await closeBoth().catch(() => undefined);
+    throw error;
+  }
+
+  let stopping: Promise<void> | undefined;
+  return {
+    participant,
+    host,
+    dataDir: config.dataDir,
+    stop: () => (stopping ??= closeBoth()),
+  };
+}
+
+async function listen(app: FastifyInstance, name: PortName, port: number): Promise<BoundAddress> {
+  try {
+    await app.listen({ host: BIND_ADDRESS, port });
+  } catch (error) {
+    throw new StartError(describeListenError(name, port, error));
+  }
+  const { address, family, port: boundPort } = app.server.address() as AddressInfo;
+  return { address, family, port: boundPort, url: `http://${address}:${boundPort}` };
+}
+
+function describeListenError(name: PortName, port: number, error: unknown): string {
+  const code = (error as NodeJS.ErrnoException).code;
+  const change = `set ${portVars[name]} to another port`;
+  if (code === 'EADDRINUSE') {
+    return `The ${name} port ${port} is already in use. Close the program using it, or ${change}.`;
+  }
+  if (code === 'EACCES') {
+    return `Not allowed to use the ${name} port ${port}. ${capitalize(change)}.`;
+  }
+  return `Couldn't open the ${name} port ${port}: ${(error as Error).message}. You can ${change}.`;
+}
+
+async function ensureDataDir(dir: string): Promise<void> {
+  try {
+    await mkdir(dir, { recursive: true });
+    if (!(await stat(dir)).isDirectory()) throw Object.assign(new Error(), { code: 'EEXIST' });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    const reason =
+      code === 'EEXIST'
+        ? 'a file with that name already exists'
+        : code === 'ENOTDIR'
+          ? 'part of the path is a file, not a folder'
+          : code === 'EACCES' || code === 'EPERM'
+            ? 'permission denied'
+            : (error as Error).message;
+    throw new StartError(`Couldn't create the data folder "${dir}": ${reason}.`);
+  }
+}
+
+/** What the CLI prints after a successful start. */
+export function startupLines(server: RunningServer): string[] {
+  return [
+    `Participant port: ${server.participant.url} (publish with tailscale serve)`,
+    `Host port: ${server.host.url} (this PC only)`,
+    `Data folder: ${server.dataDir}`,
+  ];
+}
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}

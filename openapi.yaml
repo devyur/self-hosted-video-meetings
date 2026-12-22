@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Video meetings host server API
-  version: 0.2.0
+  version: 0.3.0
   summary: HTTP API between the browser app and the host PC.
   description: |
     The API the frontend's services layer (`frontend/src/services/MeetingServices.ts`) calls.
@@ -25,6 +25,9 @@ info:
     | --- | --- | --- |
     | Participant port (default 8443) | The meeting app, `/api/rooms`, `/api/session` and media signaling | Participants, through `tailscale serve`, which publishes it at the PC's private `https://<pc-name>.<tailnet>.ts.net` address |
     | Host port (default 8444) | The dashboard and `/api/host` | Only the host PC. Never published through `tailscale serve` or any tunnel. |
+
+    Each port has a health endpoint without authentication: `GET /api/health` on the
+    participant port and `GET /api/host/health` on the host port.
 
     Host endpoints don't exist on the participant port (404). The split matters because
     `tailscale serve`, like most tunnels, delivers remote requests from 127.0.0.1, so a
@@ -66,6 +69,11 @@ info:
     so it has no endpoint. `MeetingSession.reconnect` reopens the WebSocket, then calls
     `GET /api/session` to catch up.
 
+    ## Changes in 0.3.0
+
+    - Added `GET /api/health` (participant port) and `GET /api/host/health` (host port),
+      for the launcher and the supervisor. Not called by the frontend.
+
     ## Changes in 0.2.0
 
     - Connectivity is a private Tailscale network (spec section 4); the public tunnel is gone.
@@ -99,8 +107,32 @@ tags:
     description: Inside a meeting. Needs the participant token from joining.
   - name: Host
     description: Host dashboard. Needs a host token; served only on the host port.
+  - name: Health
+    description: Whether the server is running. No authentication; not used by the frontend.
 
 paths:
+  /api/health:
+    get:
+      tags: [Health]
+      operationId: getParticipantHealth
+      x-client-method: none
+      summary: Participant port health check
+      description: |
+        Used by the Windows launcher (#29) and the server supervisor (#20) to see that the
+        server is up. Not called by the frontend. The body never contains versions, paths or
+        other details.
+      security: []
+      responses:
+        '200':
+          description: The participant port is up.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: ok
+                port: participant
+
   /api/rooms/{joinToken}:
     parameters:
       - $ref: '#/components/parameters/JoinToken'
@@ -459,6 +491,34 @@ paths:
           description: Switched to WebSocket. Messages are `ClientSocketMessage` (client to server) and `ServerSocketMessage` (server to client).
         '426':
           description: The request was not a WebSocket upgrade.
+
+  /api/host/health:
+    servers:
+      - url: http://127.0.0.1:{hostPort}
+        description: Host port. Loopback only, never published.
+        variables:
+          hostPort:
+            default: '8444'
+    get:
+      tags: [Health]
+      operationId: getHostHealth
+      x-client-method: none
+      summary: Host port health check
+      description: |
+        Used by the Windows launcher (#29) and the server supervisor (#20) to see that the
+        server is up. Not called by the frontend. The body never contains versions, paths or
+        other details.
+      security: []
+      responses:
+        '200':
+          description: The host port is up.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: ok
+                port: host
 
   /api/host/login:
     servers:
@@ -1048,6 +1108,19 @@ components:
         - unauthorized
         - forbidden
         - rate_limited
+
+    Health:
+      type: object
+      required: [status, port]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          const: ok
+        port:
+          type: string
+          enum: [participant, host]
+          description: Which of the two ports answered.
 
     Id:
       type: string
