@@ -15,6 +15,7 @@ chat and file sharing; files stay on the host PC.
 
 | Path | What it is |
 | --- | --- |
+| `AGENTS.md` | How AI agents (and people) work on this repo; links the process and roles |
 | `_docs/specs.md` | Specification: features, connectivity, architecture, security |
 | `openapi.yaml` | The API between the browser app and the host server |
 | `frontend/` | React + TypeScript app; see `frontend/README.md` to run it |
