@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ApiError, unwrap } from './errors.js';
 import { buildHostApp, buildParticipantApp, BIND_ADDRESS, type RouteInfo } from './server.js';
 import { checkDisplayName, checkRoomCapacity, checkUpload } from './shared/rules.js';
-import { send, type FullResponse, type SendOptions } from './test/net.js';
+import { parseRawResponse, rawExchange, send, type FullResponse, type SendOptions } from './test/net.js';
 
 // The routes in this file exist only here: they are registered on apps from
 // buildParticipantApp() / buildHostApp() before ready(), never shipped in the server.
@@ -25,6 +25,8 @@ async function serve(
   await app.listen({ host: BIND_ADDRESS, port: 0 });
   const { port } = app.server.address() as { port: number };
   return {
+    app,
+    port,
     logged,
     call: (method: string, path: string, options: Omit<SendOptions, 'method' | 'path'> = {}) =>
       send(port, { method, path, ...options }),
@@ -395,5 +397,188 @@ describe('route listing', () => {
     await Promise.all([participantApp.ready(), hostApp.ready()]);
     expect([...new Set(participantRoutes.map((route) => route.url))]).toEqual(['/api/health']);
     expect([...new Set(hostRoutes.map((route) => route.url))]).toEqual(['/api/host/health']);
+  });
+});
+
+const NO_ROUTE_BODY = '{"code":"not_found","message":"There is nothing at this address."}';
+
+describe('URLs Fastify cannot decode or match', () => {
+  it('a bad percent-encoding is the unknown-path 404 on both ports, without echoing the URL', async () => {
+    const token = 'Sec4etTokenAbcd9';
+    const participant = await serve((app) => {
+      app.post('/api/rooms/:joinToken/join', async () => ({ joined: true }));
+    });
+    const host = await serve(() => {}, buildHostApp);
+    const cases: Array<[typeof participant, string, string]> = [
+      [participant, 'GET', '/%zz'],
+      [participant, 'GET', '/api/health/%zz'],
+      [participant, 'GET', '/api/host/%zz'],
+      [participant, 'POST', `/api/rooms/${token}%zz/join`],
+      [host, 'GET', '/api/host/health/%zz'],
+      [host, 'GET', '/%zz'],
+    ];
+    for (const [server, method, path] of cases) {
+      const response = await server.call(method, path);
+      expect(errorOf(response), path).toEqual({ status: 404, code: 'not_found', message: 'There is nothing at this address.' });
+      expect(response.body).toBe(NO_ROUTE_BODY);
+      expect(response.body).not.toContain(token);
+      expect(response.body).not.toContain('%zz');
+    }
+  });
+
+  it('a path parameter over the length limit is the unknown-path 404', async () => {
+    const { call } = await serve((app) => {
+      app.get('/api/rooms/:joinToken', async () => ({ found: true }));
+    });
+    const response = await call('GET', `/api/rooms/${'a'.repeat(101)}`);
+    expect(response.status).toBe(404);
+    expect(response.body).toBe(NO_ROUTE_BODY);
+  });
+});
+
+describe("requests Node's HTTP parser refuses", () => {
+  const cases: Array<[string, string, string]> = [
+    ['a garbage request line', 'GARBAGE\r\n\r\n', "The request couldn't be read."],
+    [
+      'Content-Length: abc',
+      'POST /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: abc\r\n\r\n{}',
+      "The request couldn't be read.",
+    ],
+    [
+      'both Transfer-Encoding and Content-Length',
+      'POST /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n0\r\n\r\n',
+      "The request couldn't be read.",
+    ],
+    [
+      'headers over 16 KiB',
+      `GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Big: ${'x'.repeat(20 * 1024)}\r\n\r\n`,
+      'The request headers are too large.',
+    ],
+  ];
+
+  it.each(cases)('%s gets a 400 invalid_input Error body and the connection closes', async (_name, raw, message) => {
+    const { port } = await serve();
+    const response = parseRawResponse(await rawExchange(port, raw));
+    expect(response.status).toBe(400);
+    expect(response.headers['content-type']).toBe('application/json; charset=utf-8');
+    expect(response.headers.connection).toBe('close');
+    expect(JSON.parse(response.body)).toEqual({ code: 'invalid_input', message });
+    expect(Number(response.headers['content-length'])).toBe(Buffer.byteLength(response.body));
+  });
+
+  it('an HTTP/1.1 request without a Host header gets a 400 invalid_input Error body', async () => {
+    const { port } = await serve();
+    const response = parseRawResponse(await rawExchange(port, 'GET /api/health HTTP/1.1\r\nConnection: close\r\n\r\n'));
+    expect(response.status).toBe(400);
+    expect(response.headers['content-type']).toBe('application/json; charset=utf-8');
+    expect(JSON.parse(response.body)).toEqual({ code: 'invalid_input', message: 'The request has no Host header.' });
+    // HTTP/1.0 has no Host requirement.
+    expect(parseRawResponse(await rawExchange(port, 'GET /api/health HTTP/1.0\r\n\r\n')).status).toBe(200);
+  });
+
+  it('the same on the host port', async () => {
+    const { port } = await serve(() => {}, buildHostApp);
+    const response = parseRawResponse(await rawExchange(port, 'GARBAGE\r\n\r\n'));
+    expect(response.status).toBe(400);
+    expect(JSON.parse(response.body)).toEqual({ code: 'invalid_input', message: "The request couldn't be read." });
+  });
+});
+
+describe('requests while the server stops', () => {
+  it('get 503 server_unavailable with an Error body instead of Fastify\'s own', async () => {
+    let release!: () => void;
+    let entered!: () => void;
+    const inHandler = new Promise<void>((resolve) => (entered = resolve));
+    const { app, port } = await serve((app) => {
+      app.get('/test/slow', async () => {
+        entered();
+        await new Promise<void>((resolve) => (release = resolve));
+        return { slow: true };
+      });
+    });
+    apps.splice(apps.indexOf(app), 1); // closed by this test
+
+    const socket = await import('node:net').then((net) => net.connect({ host: '127.0.0.1', port }));
+    let received = '';
+    socket.setEncoding('utf8').on('data', (chunk: string) => (received += chunk));
+    socket.write('GET /test/slow HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+    await inHandler;
+    const closed = app.close();
+    socket.write('GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    release();
+    await closed;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    socket.destroy();
+
+    expect(received).toContain('{"slow":true}');
+    const second = received.slice(received.indexOf('HTTP/1.1', 10));
+    const response = parseRawResponse(second);
+    expect(response.status).toBe(503);
+    expect(JSON.parse(response.body)).toEqual({
+      code: 'server_unavailable',
+      message: "The host's server is stopping. Try again in a moment.",
+    });
+    expect(response.headers['retry-after']).toBeUndefined();
+  });
+});
+
+describe('path parameters and query strings', () => {
+  async function serveTyped() {
+    return serve((app) => {
+      app.get(
+        '/test/typed/:n',
+        {
+          schema: {
+            params: { type: 'object', required: ['n'], properties: { n: { type: 'integer' } } },
+            querystring: {
+              type: 'object',
+              additionalProperties: false,
+              properties: { limit: { type: 'integer' }, ratio: { type: 'number' }, all: { type: 'boolean' }, q: { type: 'string' } },
+            },
+          },
+        },
+        async (request) => ({ params: request.params, query: request.query }),
+      );
+    });
+  }
+
+  it('are converted from text to the type the schema declares', async () => {
+    const { call } = await serveTyped();
+    const response = await call('GET', '/test/typed/7?limit=4&ratio=0.5&all=true&q=12');
+    expect(response.status).toBe(200);
+    expect(JSON.parse(response.body)).toEqual({ params: { n: 7 }, query: { limit: 4, ratio: 0.5, all: true, q: '12' } });
+  });
+
+  it('are refused with the usual sentence when the text is not that type', async () => {
+    const { call } = await serveTyped();
+    const cases: Array<[string, string]> = [
+      ['/test/typed/7?limit=4.5', '"limit" must be a whole number.'],
+      ['/test/typed/7?limit=', '"limit" must be a whole number.'],
+      ['/test/typed/7?all=yes', '"all" must be true or false.'],
+      ['/test/typed/seven', '"n" must be a whole number.'],
+      ['/test/typed/7?foo=1', '"foo" isn\'t an accepted field.'],
+    ];
+    for (const [path, message] of cases) {
+      expect(errorOf(await call('GET', path)), path).toEqual({ status: 400, code: 'invalid_input', message });
+    }
+  });
+});
+
+describe('body charset', () => {
+  it('refuses a JSON body that says it is not UTF-8, and accepts UTF-8 or no charset', async () => {
+    const { call } = await serve((app) => {
+      app.post('/test/charset', async () => ({ ok: true }));
+    });
+    const post = (contentType: string) => call('POST', '/test/charset', { body: '{}', contentType });
+    expect(errorOf(await post('application/json; charset=utf-16'))).toEqual({
+      status: 400,
+      code: 'invalid_input',
+      message: 'Send the request body as UTF-8 JSON.',
+    });
+    expect((await post('application/json; charset=ISO-8859-1')).status).toBe(400);
+    expect((await post('application/json; charset=UTF-8')).status).toBe(200);
+    expect((await post('application/json; charset="utf-8"')).status).toBe(200);
+    expect((await post('application/json')).status).toBe(200);
   });
 });

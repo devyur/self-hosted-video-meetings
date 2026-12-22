@@ -2,8 +2,8 @@ import { mkdir, stat } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { HOST_PORT_VAR, PARTICIPANT_PORT_VAR, type ServerConfig } from './config.js';
-import { defaultErrorLogger, installErrorHandling, type ErrorLogger } from './error-handler.js';
-import { AJV_OPTIONS } from './validation.js';
+import { defaultErrorLogger, errorHandlingOptions, installErrorHandling, type ErrorLogger } from './error-handler.js';
+import { AJV_OPTIONS, installValidation } from './validation.js';
 
 /**
  * Both ports listen on the loopback address only. Fixed in code on purpose: `tailscale serve`
@@ -51,21 +51,25 @@ const healthSchema = {
  *   mock give the same message for the same input. See `validation.ts`.
  */
 function createApp(options: AppOptions): FastifyInstance {
+  const logError = options.logError ?? defaultErrorLogger;
   const app = Fastify({
     logger: false,
     // On close, drop keep-alive connections that are idle, so stopping never waits for them.
     forceCloseConnections: 'idle',
     // Refuse request bodies with `__proto__` or `constructor.prototype` keys instead of
-    // stripping them. Fastify already refuses `__proto__` but ignores `constructor` by
-    // default; both are set here so neither depends on a default.
+    // stripping or ignoring them. Fastify's defaults for these have changed between versions
+    // (older ones ignored `constructor`), so both are set here rather than relying on them.
     onProtoPoisoning: 'error',
     onConstructorPoisoning: 'error',
     ajv: { customOptions: AJV_OPTIONS },
+    // Bad URLs, unparseable requests and requests while stopping get Error bodies too.
+    ...errorHandlingOptions(logError),
   });
   // Bodies are JSON only. Fastify also parses text/plain by default, which would hand a
   // string to the route; without it, text/plain is refused with "Send the request body as JSON."
   app.removeContentTypeParser('text/plain');
-  installErrorHandling(app, options.logError ?? defaultErrorLogger);
+  installErrorHandling(app, logError);
+  installValidation(app);
   const { onRoute } = options;
   if (onRoute) app.addHook('onRoute', (route) => onRoute({ method: route.method, url: route.url }));
   return app;

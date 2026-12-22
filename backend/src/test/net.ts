@@ -130,3 +130,44 @@ export function send(port: number, options: SendOptions): Promise<FullResponse> 
     req.end(options.body);
   });
 }
+
+/**
+ * Writes raw bytes to a new connection and returns everything the server sends back until
+ * it closes the connection (or `timeoutMs` passes). For requests Node's HTTP parser refuses.
+ */
+export function rawExchange(port: number, data: string, timeoutMs = 5000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host: '127.0.0.1', port });
+    let received = '';
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolve(received);
+    }, timeoutMs);
+    socket.setEncoding('utf8');
+    socket.on('data', (chunk: string) => (received += chunk));
+    socket.on('close', () => {
+      clearTimeout(timer);
+      resolve(received);
+    });
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      // The server may close right after answering; what arrived is still the answer.
+      if (received === '' && error.code !== 'ECONNRESET' && error.code !== 'EPIPE') {
+        clearTimeout(timer);
+        reject(error);
+      }
+    });
+    socket.on('connect', () => socket.write(data));
+  });
+}
+
+/** Splits a raw HTTP/1.1 response into its status, headers (lower-case names) and body. */
+export function parseRawResponse(raw: string): { status: number; headers: Record<string, string>; body: string } {
+  const end = raw.indexOf('\r\n\r\n');
+  const [statusLine, ...headerLines] = raw.slice(0, end).split('\r\n');
+  const headers: Record<string, string> = {};
+  for (const line of headerLines) {
+    const colon = line.indexOf(':');
+    headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
+  }
+  return { status: Number(statusLine.split(' ')[1]), headers, body: raw.slice(end + 4) };
+}

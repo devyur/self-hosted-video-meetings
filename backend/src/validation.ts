@@ -14,6 +14,8 @@
  * The messages below still cover `minLength`, `maximum` and the rest, so a schema that uses
  * them anyway never shows Ajv's own wording.
  */
+import type { FastifyInstance } from 'fastify';
+import { ApiError } from './errors.js';
 
 /**
  * Ajv options, passed through Fastify's `ajv.customOptions`. Both differ from Fastify's
@@ -21,6 +23,8 @@
  *
  * - `coerceTypes: false`: Fastify turns `"4"` into `4` by default. The contract says
  *   `maxParticipants` is an integer, and the mock refuses a string, so the server must too.
+ *   Path parameters and query strings, which are always text, are converted by
+ *   `coerceTextValues` below instead, so only they are.
  * - `removeAdditional: false`: Fastify silently drops unknown fields by default, which with
  *   `additionalProperties: false` (as in `openapi.yaml`) hides client mistakes such as a
  *   misspelled field. With this off, an unknown field is refused.
@@ -133,4 +137,54 @@ function orList(items: string[]): string {
 
 function characters(limit: unknown): string {
   return `${String(limit)} ${limit === 1 ? 'character' : 'characters'}`;
+}
+
+/* ---------- path parameters and query strings ---------- */
+
+type JsonSchemaLike = { type?: unknown; properties?: Record<string, { type?: unknown } | undefined> };
+
+/**
+ * Path parameters and query-string values always arrive as text, so with `coerceTypes` off
+ * an `integer` query parameter could never be valid. Before validation, this converts a
+ * text value to the type its schema property declares, when the text is exactly that type
+ * (`"4"` → 4, `"true"` → true); anything else is left as text, so the schema refuses it with
+ * the usual sentence. Bodies are never converted. Only top-level properties with a single
+ * `type` are handled (`{ type: 'object', properties: { n: { type: 'integer' } } }`).
+ */
+export function coerceTextValues(schema: unknown, values: unknown): void {
+  const properties = (schema as JsonSchemaLike | undefined)?.properties;
+  if (!properties || typeof values !== 'object' || values === null) return;
+  const record = values as Record<string, unknown>;
+  for (const [key, property] of Object.entries(properties)) {
+    const text = record[key];
+    if (typeof text !== 'string' || !Object.hasOwn(record, key)) continue;
+    const type = property?.type;
+    if (type === 'integer' && /^-?\d+$/.test(text)) record[key] = Number(text);
+    else if (type === 'number' && /^-?\d+(?:\.\d+)?$/.test(text)) record[key] = Number(text);
+    else if (type === 'boolean' && (text === 'true' || text === 'false')) record[key] = text === 'true';
+  }
+}
+
+/** The charset a `Content-Type` names, lower-cased, or undefined when it names none. */
+export function charsetOf(contentType: string | undefined): string | undefined {
+  const match = contentType ? /;\s*charset\s*=\s*"?([^";\s]+)"?/i.exec(contentType) : null;
+  return match ? match[1].toLowerCase() : undefined;
+}
+
+/**
+ * Installed by `createApp`: converts path parameters and query strings (above), and
+ * refuses a body that says it isn't UTF-8 (`application/json; charset=utf-16`), since the
+ * JSON parser always reads UTF-8.
+ */
+export function installValidation(app: FastifyInstance): void {
+  app.addHook('preValidation', async (request) => {
+    const charset = charsetOf(request.headers['content-type']);
+    if (request.body !== undefined && charset !== undefined && charset !== 'utf-8' && charset !== 'utf8') {
+      throw new ApiError('invalid_input', 'Send the request body as UTF-8 JSON.');
+    }
+    const schema = request.routeOptions.schema;
+    if (!schema) return;
+    coerceTextValues(schema.params, request.params);
+    coerceTextValues(schema.querystring, request.query);
+  });
 }

@@ -37,6 +37,8 @@ info:
 
     Every error response, on both ports and for every path, is an `Error` object with
     exactly two fields, `code` and `message`, and `Content-Type: application/json`. The
+    one exception is a connection that is already broken (reset by the client, or closed
+    while a response was being sent): then the server closes it without an answer. The
     client maps `code` to its `ServiceError` codes; `message` is safe to show to people.
     If the server can't be reached at all (stopped, restarting, no network), the client
     reports `server_unavailable`.
@@ -50,14 +52,25 @@ info:
 
     - A path without a route, or a route with the wrong method, gives 404 `not_found`
       (`NotFound`; the message says there is nothing at that address). On the participant
-      port, `/api/host/...` paths get exactly the same 404 as any other unknown path.
+      port, `/api/host/...` paths get exactly the same 404 as any other unknown path. So
+      does a path with an invalid percent-encoding (`/%zz`) or a path parameter over 100
+      characters; the response never repeats the URL.
+    - A request the HTTP parser can't read (a garbage request line, an invalid
+      `Content-Length`, both `Content-Length` and `Transfer-Encoding`, headers over 16 KiB),
+      or an HTTP/1.1 request without a `Host` header, gives 400 `invalid_input`. For the
+      parser errors the server then closes the connection.
     - A request body that isn't valid JSON (malformed, empty, or with a `__proto__` or
       `constructor.prototype` key), isn't sent as `application/json`, isn't a JSON object
       where one is expected, is over 1 MiB, has a field of the wrong type, or has a field
       the schema doesn't list (`additionalProperties: false`) gives 400 `invalid_input`
-      (`InvalidInput`). Values are never converted: `"4"` is not accepted for an integer.
+      (`InvalidInput`). Body values are never converted: `"4"` is not accepted for an
+      integer. A body whose `Content-Type` names a charset other than UTF-8 gets 400 too.
+      Path parameters and query-string values, which are always text, are read as the type
+      their schema gives when the text is exactly that type (`?limit=4` is the integer 4).
       The message is one sentence naming the field by its JSON name, for example
       `Add "displayName".` or `"foo" isn't an accepted field.`
+    - A request that arrives on an open connection while the server is stopping gives 503
+      `server_unavailable` (`ServerUnavailable`).
     - An unexpected failure on the server gives 500 with `server_unavailable`
       (`ServerError`), so the client treats it as "try again". The message never contains
       details of the failure. Any operation can return it, so it isn't listed on each one.
@@ -96,8 +109,9 @@ info:
 
     ## Changes in 0.4.0
 
-    - Errors section: the status of each code, and what unknown paths, malformed or
-      non-JSON bodies, unknown fields, wrong types and unexpected server failures return.
+    - Errors section: the status of each code, and what unknown or undecodable paths,
+      unreadable requests, malformed or non-JSON bodies, unknown fields, wrong types,
+      requests during shutdown and unexpected server failures return.
     - Added the `ServerError` response (500, `server_unavailable`).
     - `Retry-After` is whole seconds, at least 1, and always sent with a 429.
 

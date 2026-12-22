@@ -66,7 +66,9 @@ with a message saying what to change, and an exit code of 1. Nothing is left lis
 ## Errors and validation
 
 Every error either port returns is an `openapi.yaml` `Error` body, `{ "code", "message" }`,
-with the status the contract gives that code. Endpoints never build an error response by
+with the status the contract gives that code. The only exception is a connection that is
+already broken (reset by the client, or closed mid-response): it is closed without an
+answer, since nothing can be written. Endpoints never build an error response by
 hand: they throw an `ApiError` (`src/errors.ts`), or `unwrap()` a shared-rule result, which
 throws one with the rule's code and message unchanged:
 
@@ -88,7 +90,17 @@ seconds, rounded up, at least 1; TypeScript requires `retryAfterSeconds`);
 so no route can opt out. Besides thrown `ApiError`s it covers:
 
 - unknown paths and wrong methods: 404 `not_found`, "There is nothing at this address.";
-- bodies that aren't valid JSON, aren't sent as JSON, are over 1 MiB, or fail the route's
+  also paths with a bad percent-encoding (`/%zz`) and path parameters over 100 characters,
+  which Fastify reports through its `frameworkErrors` option. The URL is never echoed;
+- requests Node's HTTP parser refuses (a garbage request line, `Content-Length: abc`,
+  `Content-Length` together with `Transfer-Encoding`, headers over 16 KiB): 400
+  `invalid_input` written straight to the socket by Fastify's `clientErrorHandler`, then
+  the connection closes. An HTTP/1.1 request without `Host` gets 400 `invalid_input` too
+  (Node's own check, which sends an empty 400, is turned off and done in a hook instead);
+- requests on an open connection while the server stops: 503 `server_unavailable`
+  (Fastify's own 503 body is turned off with `return503OnClosing: false`);
+- bodies that aren't valid JSON, aren't sent as JSON (or name a charset other than UTF-8),
+  are over 1 MiB, or fail the route's
   schema: 400 `invalid_input` with one readable sentence naming the field
   (`src/validation.ts`), never Ajv's or Fastify's wording;
 - anything else thrown: 500 `server_unavailable`, "Something went wrong on the host's
@@ -99,7 +111,11 @@ so no route can opt out. Besides thrown `ApiError`s it covers:
 **Route schemas check shape, the shared rules check values.** A route's JSON schema lists
 required fields, types, enums and `additionalProperties: false`; Ajv is set to neither
 convert types (`"4"` is refused for an integer) nor drop unknown fields (they are refused).
-Lengths, ranges and trimming are checked by `src/shared/rules.ts` after validation, so the
+Path parameters and query strings are the exception to "never convert": they always arrive
+as text, so `coerceTextValues` (`src/validation.ts`) turns `"4"` into 4 when the schema
+property says `integer` (likewise `number` and `boolean`) before validation. It handles
+top-level properties with a single `type` only; anything it can't convert is left as text
+and refused by the schema. Lengths, ranges and trimming are checked by `src/shared/rules.ts` after validation, so the
 server and the frontend's mock give the same message for the same input: a 61-character
 display name is refused by `checkDisplayName`, not by a `maxLength` in the schema.
 
@@ -114,7 +130,7 @@ src/
                   createApp sets up errors and validation for both
   errors.ts       ApiError, the code-to-status table, default messages, unwrap()
   error-handler.ts  turns every error, unknown path and bad body into an Error response
-  validation.ts   Ajv options and the sentences for schema violations
+  validation.ts   Ajv options, the sentences for schema violations, query/param conversion
   shared/         meeting rules (rules.ts), used by the frontend's mock now and by the
                   server's endpoints from #6 on:
                   browser-safe, imports nothing outside itself; boundary.test.ts checks
