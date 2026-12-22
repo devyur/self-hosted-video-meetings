@@ -20,7 +20,11 @@ Decided on 2026-12-21. Change it only with the owner's agreement, and record the
   - Runs well on Windows, and can be packaged into a single launcher without a separate
     Node.js installation.
   - The owner can read and review it.
-- **Fastify** (suggested) for HTTP, with a WebSocket plugin or `ws`.
+- **Fastify** for HTTP, with a WebSocket plugin or `ws`.
+- **tsx** (development only) runs the TypeScript source directly for `npm run dev`, with
+  restart on change. Chosen over Node's built-in TypeScript support because that requires
+  `.ts` extensions in imports, which would get in the way of sharing code with the frontend
+  (#3). Approved 2026-12-22.
 - **SQLite** for rooms and settings (`node:sqlite` or better-sqlite3): one file in the data
   folder, no database server to install. Shared files are stored as ordinary files on disk.
 - **Media server (SFU):** not chosen yet; issue #23 compares options that run on Windows

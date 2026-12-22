@@ -15,4 +15,5 @@ the backend and connects it to the frontend before the next slice starts.
 | #16–#21 | Dashboard: host login, rooms, files and settings, backups, restart, Tailscale status |
 | #22 | Remaining connectivity tests |
 | #23–#28 | Media: SFU choice, signaling, browser connection, quality, active speaker, reconnection |
+| #32 | Serve the built frontend from the server (done before #29–#31) |
 | #29–#31 | Windows launcher, setup guides, final test |

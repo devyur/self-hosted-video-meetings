@@ -29,7 +29,9 @@
 
 ## Lifecycle
 
-1. Pick the lowest-numbered open issue that isn't blocked and isn't a `design-proposal`.
+1. Pick the lowest-numbered open issue that isn't blocked and isn't a `design-proposal`. An
+   issue is blocked while its body says "Blocked by #N" and issue #N is still open; this is
+   how the order is changed, since issue numbers can't be.
 2. PM grooms it and adds the `groomed` label. If it has `ui`, the UI designer adds UI criteria.
 3. Engineer implements it.
 4. For `ui` issues, the UI designer reviews screenshots. Problems go back to step 3.
