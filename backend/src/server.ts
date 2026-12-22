@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { HOST_PORT_VAR, PARTICIPANT_PORT_VAR, type ServerConfig } from './config.js';
 import { defaultErrorLogger, errorHandlingOptions, installErrorHandling, type ErrorLogger } from './error-handler.js';
+import { databaseFile, openStore, StoreOpenError, type Store } from './store/index.js';
 import { AJV_OPTIONS, installValidation } from './validation.js';
 
 /**
@@ -110,8 +111,18 @@ export interface RunningServer {
   participant: BoundAddress;
   host: BoundAddress;
   dataDir: string;
-  /** Closes both ports. Safe to call more than once. */
+  /**
+   * Rooms and host settings in `<dataDir>/meetings.db` (#5), for the routes of #6, #17 and
+   * #18 to use. Open while the server runs; `stop()` closes it.
+   */
+  store: Store;
+  /** Closes both ports, then the database. Safe to call more than once. */
   stop(): Promise<void>;
+}
+
+export interface StartOptions {
+  /** The store's clock, milliseconds since the epoch. Default `Date.now`. */
+  now?: () => number;
 }
 
 /** A start failure with a message meant for the person running the server. */
@@ -128,10 +139,11 @@ const portVars: Record<PortName, string> = {
 };
 
 /**
- * Creates the data folder, then starts both ports. If anything fails, nothing is left
- * listening and the error is a `StartError`.
+ * Creates the data folder, opens the database in it, then starts both ports. If anything
+ * fails, nothing is left listening, the database is closed again and the error is a
+ * `StartError`.
  */
-export async function startServer(config: ServerConfig): Promise<RunningServer> {
+export async function startServer(config: ServerConfig, options: StartOptions = {}): Promise<RunningServer> {
   if (config.participantPort !== 0 && config.participantPort === config.hostPort) {
     throw new StartError(
       `The participant and host ports must differ, but both are ${config.participantPort}.`,
@@ -144,6 +156,8 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
   const closeBoth = () =>
     Promise.all([participantApp.close(), hostApp.close()]).then(() => undefined);
 
+  // Opened before listening, so no request can arrive before the data is there.
+  const store = openServerStore(databaseFile(config.dataDir), options);
   let participant: BoundAddress;
   let host: BoundAddress;
   try {
@@ -151,6 +165,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     host = await listen(hostApp, 'host', config.hostPort);
   } catch (error) {
     await closeBoth().catch(() => undefined);
+    store.close();
     throw error;
   }
 
@@ -159,7 +174,10 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     participant,
     host,
     dataDir: config.dataDir,
-    stop: () => (stopping ??= closeBoth()),
+    store,
+    // Ports first, so no request is still using the database when it closes. The database
+    // is closed even if closing a port failed.
+    stop: () => (stopping ??= closeBoth().finally(() => store.close())),
   };
 }
 
@@ -183,6 +201,15 @@ function describeListenError(name: PortName, port: number, error: unknown): stri
     return `Not allowed to use the ${name} port ${port}. ${capitalize(change)}.`;
   }
   return `Couldn't open the ${name} port ${port}: ${(error as Error).message}. You can ${change}.`;
+}
+
+function openServerStore(file: string, options: StartOptions): Store {
+  try {
+    return openStore({ file, now: options.now });
+  } catch (error) {
+    if (error instanceof StoreOpenError) throw new StartError(error.message);
+    throw new StartError(`Couldn't open the database file "${file}": ${(error as Error).message}.`);
+  }
 }
 
 async function ensureDataDir(dir: string): Promise<void> {

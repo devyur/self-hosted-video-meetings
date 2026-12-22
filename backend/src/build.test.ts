@@ -2,7 +2,7 @@
 // tsconfig.build.json into a git-ignored folder inside node_modules, so `fastify` still
 // resolves from backend/node_modules and dist/ is left alone.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -77,6 +77,9 @@ describe('built server', () => {
     expect((await request(participantPort, 'GET', '/api/host/health')).body).toBe(
       '{"code":"not_found","message":"There is nothing at this address."}',
     );
+
+    // The store (#5) created the database in the data folder on first start.
+    expect(await readdir(dataDir)).toEqual(['meetings.db']);
 
     server.proc.kill();
     await server.exited;

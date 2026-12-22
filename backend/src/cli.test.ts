@@ -1,11 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createShutdownHandler, runCli, type CliDeps } from './cli.js';
 import type { RunningServer } from './server.js';
+import type { Store } from './store/index.js';
 import { freePort, occupyPort, request, tryConnect } from './test/net.js';
 
 const backendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,6 +50,7 @@ describe('runCli', () => {
       host: { address: '127.0.0.1', family: 'IPv4', port: 8444, url: 'http://127.0.0.1:8444' },
       dataDir: '/home/someone/.local/share/video-meetings',
       stop,
+      store: {} as Store, // not used here
     };
     const start = vi.fn(async () => server);
     const { deps, out, signals } = fakeDeps({}, start);
@@ -144,8 +146,17 @@ interface Child {
 }
 
 const children: ChildProcess[] = [];
-afterEach(() => {
-  for (const child of children.splice(0)) if (child.exitCode === null) child.kill();
+afterEach(async () => {
+  // Wait for each child to be gone: until then it holds meetings.db open, and Windows won't
+  // let afterAll delete the temp folder.
+  await Promise.all(
+    children.splice(0).map((child) => {
+      if (child.exitCode !== null || child.signalCode !== null) return undefined;
+      const exited = new Promise((resolve) => child.once('exit', resolve));
+      child.kill();
+      return exited;
+    }),
+  );
 });
 
 function runEntryPoint(env: Record<string, string>): Child {
@@ -231,6 +242,26 @@ describe('entry point (child process)', () => {
     expect(await child.exited).toBe(1);
     expect(child.stderr()).toContain(file);
     expect(child.stdout()).not.toContain('Participant port:');
+    expect((await tryConnect('127.0.0.1', participantPort)).kind).toBe('refused');
+    expect((await tryConnect('127.0.0.1', hostPort)).kind).toBe('refused');
+  }, 30_000);
+
+  it('exits with 1, naming the file, when meetings.db is not a database, and leaves it alone', async () => {
+    const dataDir = path.join(tempRoot, 'bad database');
+    const file = path.join(dataDir, 'meetings.db');
+    await mkdir(dataDir, { recursive: true });
+    await writeFile(file, 'not a database');
+    const [participantPort, hostPort] = [await freePort(), await freePort()];
+    const child = runEntryPoint({
+      MEETINGS_PARTICIPANT_PORT: String(participantPort),
+      MEETINGS_HOST_PORT: String(hostPort),
+      MEETINGS_DATA_DIR: dataDir,
+    });
+    expect(await child.exited).toBe(1);
+    expect(child.stderr()).toContain(file);
+    expect(child.stderr()).toContain('is not a database');
+    expect(child.stdout()).not.toContain('Participant port:');
+    expect(await readFile(file, 'utf8')).toBe('not a database');
     expect((await tryConnect('127.0.0.1', participantPort)).kind).toBe('refused');
     expect((await tryConnect('127.0.0.1', hostPort)).kind).toBe('refused');
   }, 30_000);

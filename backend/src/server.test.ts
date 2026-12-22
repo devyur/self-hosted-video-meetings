@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +12,7 @@ import {
   type RouteInfo,
   type RunningServer,
 } from './server.js';
+import { DATABASE_FILE_NAME, openStore, type Store } from './store/index.js';
 import { freePort, occupyPort, request, tryConnect } from './test/net.js';
 
 let tempRoot: string;
@@ -275,12 +276,112 @@ describe('start and stop', () => {
   });
 });
 
+describe('the database (#5)', () => {
+  async function expectNothingListening(ports: { participantPort: number; hostPort: number }) {
+    expect((await tryConnect('127.0.0.1', ports.participantPort)).kind).toBe('refused');
+    expect((await tryConnect('127.0.0.1', ports.hostPort)).kind).toBe('refused');
+  }
+
+  it('creates meetings.db in the data folder on first start and gives access to the store', async () => {
+    const dir = dataDir();
+    const server = await start({ dataDir: dir });
+    expect(server.store.file).toBe(path.join(dir, DATABASE_FILE_NAME));
+    expect(await readdir(dir)).toEqual([DATABASE_FILE_NAME]);
+    expect(server.store.rooms.list()).toEqual([]);
+    expect(server.store.getSettings().defaultMaxParticipants).toBe(4);
+  });
+
+  it('uses the injected clock for the store', async () => {
+    const server = await startServer({ participantPort: 0, hostPort: 0, dataDir: dataDir() }, { now: () => 1234 });
+    running.push(server);
+    const room = await server.store.rooms.create({ name: 'Clock', type: 'persistent', maxParticipants: 4, password: null });
+    expect(room.createdAt).toBe(1234);
+  });
+
+  it('stop() closes the database, so the data folder can be removed at once', async () => {
+    const dir = dataDir();
+    const server = await start({ dataDir: dir });
+    await server.store.rooms.create({ name: 'Room', type: 'persistent', maxParticipants: 4, password: null });
+    await server.stop();
+    expect(() => server.store.rooms.list()).toThrow();
+    await rm(dir, { recursive: true }); // EBUSY/EPERM on Windows if the file were still open
+    await server.stop(); // still harmless
+  });
+
+  it('a room created through the store is there after a restart on the same data folder', async () => {
+    const dir = dataDir();
+    const first = await start({ dataDir: dir });
+    const room = await first.store.rooms.create({ name: 'Family', type: 'persistent', maxParticipants: 6, password: 'pw' });
+    await first.stop();
+
+    const second = await start({ dataDir: dir });
+    expect(second.store.rooms.getById(room.id)).toEqual(room);
+    expect(second.store.rooms.getByJoinToken(room.joinToken)).toEqual(room);
+    expect(await second.store.rooms.verifyRoomPassword(room.id, 'pw')).toBe(true);
+  });
+
+  const refusals: Array<{ name: string; prepare: (file: string) => Promise<void>; message: RegExp }> = [
+    {
+      name: 'a file that is not a database',
+      prepare: (file) => writeFile(file, 'not a database'),
+      message: /is not a database/,
+    },
+    {
+      name: 'a database from a newer version',
+      prepare: async (file) => {
+        openStore({ file }).close();
+        // user_version is the 4-byte big-endian number at offset 60 of SQLite's file header.
+        // Written directly, since only src/store/ may use node:sqlite.
+        const bytes = await readFile(file);
+        bytes.writeUInt32BE(99, 60);
+        await writeFile(file, bytes);
+      },
+      message: /newer version/,
+    },
+    {
+      name: 'a folder where the database file should be',
+      prepare: (file) => mkdir(file),
+      message: /Couldn't open the database file/,
+    },
+  ];
+
+  it.each(refusals)('fails with a StartError naming the file, without listening, for $name', async ({ prepare, message }) => {
+    const dir = dataDir();
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, DATABASE_FILE_NAME);
+    await prepare(file);
+    const ports = { participantPort: await freePort(), hostPort: await freePort() };
+
+    const failure = startServer({ ...ports, dataDir: dir });
+    await expect(failure).rejects.toThrow(StartError);
+    await expect(failure).rejects.toThrow(file);
+    await expect(failure).rejects.toThrow(message);
+    await expectNothingListening(ports);
+    await rm(dir, { recursive: true }); // the failed start left nothing open
+  });
+
+  it('closes the database again when a port is busy after it was opened', async () => {
+    const busy = await occupyPort();
+    const participantPort = await freePort();
+    const dir = dataDir();
+    try {
+      const failure = startServer({ participantPort, hostPort: busy.port, dataDir: dir });
+      await expect(failure).rejects.toThrow('MEETINGS_HOST_PORT');
+      expect(await readdir(dir)).toEqual([DATABASE_FILE_NAME]);
+      await rm(dir, { recursive: true }); // fails on Windows while meetings.db is open
+    } finally {
+      await busy.close();
+    }
+  });
+});
+
 describe('startupLines', () => {
   it('prints one line per port and the data folder', () => {
     const server: RunningServer = {
       participant: { address: '127.0.0.1', family: 'IPv4', port: 8443, url: 'http://127.0.0.1:8443' },
       host: { address: '127.0.0.1', family: 'IPv4', port: 8444, url: 'http://127.0.0.1:8444' },
       dataDir: 'C:\\Users\\Some One\\AppData\\Local\\VideoMeetings',
+      store: {} as Store, // not used here
       stop: async () => {},
     };
     expect(startupLines(server)).toEqual([
