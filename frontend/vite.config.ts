@@ -1,5 +1,6 @@
 /// <reference types="vitest/config" />
-import { defineConfig } from 'vite';
+import path from 'node:path';
+import { defineConfig, searchForWorkspaceRoot } from 'vite';
 import react from '@vitejs/plugin-react';
 import { callTestSignaling } from './dev/callTestSignaling';
 
@@ -11,6 +12,12 @@ export default defineConfig({
     host: '127.0.0.1',
     // Lets devices on your Tailscale network open the dev server through `tailscale serve`.
     allowedHosts: ['.ts.net'],
+    fs: {
+      // The mock backend imports the meeting rules from ../backend/src/shared (#3). Vite
+      // serves only files inside frontend/ by default, so allow that one folder as well;
+      // the first entry keeps Vite's default.
+      allow: [searchForWorkspaceRoot(process.cwd()), path.resolve(import.meta.dirname, '../backend/src/shared')],
+    },
   },
   test: {
     environment: 'jsdom',

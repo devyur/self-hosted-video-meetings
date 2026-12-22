@@ -20,8 +20,21 @@ import type {
 } from '../types';
 import { SEED_ROOMS, SEED_SETTINGS, SIMULATED_LINES, seedBackup } from './seed';
 import { buildZip } from './zip';
+// The meeting rules are shared with the real server, so the mock and the server can't drift (#3).
+import {
+  checkChatText,
+  checkDisplayName,
+  checkHostSettings,
+  checkNewRoom,
+  checkRoomCapacity,
+  checkUpload,
+  isTemporaryRoomExpired,
+  randomToken,
+  sanitizeFileName,
+  temporaryRoomExpiresAt,
+  type RuleResult,
+} from '../../../../backend/src/shared/rules';
 
-export const TEMPORARY_ROOM_GRACE_MS = 10 * 60_000;
 const MINUTE = 60_000;
 
 export interface MockBackendOptions {
@@ -150,13 +163,9 @@ export class MockBackend {
   private join(token: string, request: JoinRequest): MeetingSession {
     this.requireServer();
     const room = this.requireRoomByToken(token);
-    const displayName = request.displayName.trim();
-    if (!displayName) throw new ServiceError('invalid_input', 'Enter a name so others know who you are.');
-    if (displayName.length > 60) throw new ServiceError('invalid_input', 'Names can be up to 60 characters.');
+    const displayName = orThrow(checkDisplayName(request.displayName));
     if (room.password !== null && request.password !== room.password) throw new ServiceError('wrong_password');
-    if (room.participants.size >= room.maxParticipants) {
-      throw new ServiceError('room_full', `${room.name} allows ${room.maxParticipants} people and all of them are in the call.`);
-    }
+    orThrow(checkRoomCapacity(room, room.participants.size));
 
     const record: ParticipantRecord = { id: this.id('p'), displayName, micOn: request.micOn, camOn: request.camOn };
     this.broadcast(room, (selfId) => ({ type: 'participant-joined', participant: toParticipant(record, selfId) }));
@@ -199,9 +208,7 @@ export class MockBackend {
 
   /** @internal */
   addMessage(room: RoomRecord, sender: ParticipantRecord, rawText: string): ChatMessage {
-    const text = rawText.trim();
-    if (!text) throw new ServiceError('invalid_input', 'Messages cannot be empty.');
-    if (text.length > 2000) throw new ServiceError('invalid_input', 'Messages can be up to 2000 characters.');
+    const text = orThrow(checkChatText(rawText));
     const message: ChatMessage = {
       id: this.id('m'),
       participantId: sender.id,
@@ -222,11 +229,8 @@ export class MockBackend {
   /** @internal */
   async storeUpload(room: RoomRecord, self: ParticipantRecord, file: File): Promise<SharedFile> {
     const name = sanitizeFileName(file.name);
-    if (file.size > this.settings.maxFileBytes) throw new ServiceError('file_too_large');
-    if (this.roomStorage(room.id).usedBytes + file.size > this.settings.roomStorageBytes) {
-      throw new ServiceError('room_storage_full');
-    }
-    if (this.totalUsed() + file.size > this.settings.totalStorageBytes) throw new ServiceError('total_storage_full');
+    const usage = { roomUsedBytes: this.roomStorage(room.id).usedBytes, totalUsedBytes: this.totalUsed() };
+    orThrow(checkUpload(file.size, usage, this.settings));
 
     const meta: SharedFile = {
       id: this.id('f'),
@@ -321,13 +325,7 @@ export class MockBackend {
       getSettings: () => this.call(() => ({ ...this.settings })),
       updateSettings: (settings) =>
         this.call(() => {
-          const values = Object.values(settings);
-          if (values.some((v) => !Number.isFinite(v) || v <= 0)) {
-            throw new ServiceError('invalid_input', 'Limits must be positive numbers.');
-          }
-          if (settings.roomStorageBytes > settings.totalStorageBytes) {
-            throw new ServiceError('invalid_input', 'Storage per room cannot be more than total storage.');
-          }
+          orThrow(checkHostSettings(settings));
           this.settings = { ...settings };
           return { ...this.settings };
         }),
@@ -347,18 +345,14 @@ export class MockBackend {
   }
 
   private createRoom(input: CreateRoomInput): RoomSummary {
-    const name = input.name.trim();
-    if (!name) throw new ServiceError('invalid_input', 'Give the room a name.');
-    if (!Number.isInteger(input.maxParticipants) || input.maxParticipants < 2 || input.maxParticipants > 16) {
-      throw new ServiceError('invalid_input', 'Max people must be a whole number from 2 to 16.');
-    }
+    const { name, maxParticipants, password } = orThrow(checkNewRoom(input));
     const room: RoomRecord = {
       id: this.id('room'),
       token: randomToken(),
       name,
       type: input.type,
-      maxParticipants: input.maxParticipants,
-      password: input.password ? input.password : null,
+      maxParticipants,
+      password,
       participants: new Map(),
       messages: [],
       activeSpeakerId: null,
@@ -403,7 +397,7 @@ export class MockBackend {
   /** Removes temporary rooms that have been empty for longer than the grace period. */
   private sweepTemporaryRooms() {
     for (const room of this.rooms.values()) {
-      if (room.type === 'temporary' && room.emptySince !== null && this.now() - room.emptySince >= TEMPORARY_ROOM_GRACE_MS) {
+      if (isTemporaryRoomExpired(room, this.now())) {
         this.rooms.delete(room.id);
       }
     }
@@ -464,8 +458,7 @@ export class MockBackend {
   }
 
   private summary(room: RoomRecord): RoomSummary {
-    const expires =
-      room.type === 'temporary' && room.emptySince !== null ? new Date(room.emptySince + TEMPORARY_ROOM_GRACE_MS).toISOString() : null;
+    const expiresAt = temporaryRoomExpiresAt(room);
     return {
       id: room.id,
       name: room.name,
@@ -474,7 +467,7 @@ export class MockBackend {
       maxParticipants: room.maxParticipants,
       hasPassword: room.password !== null,
       joinUrl: this.joinUrl(room),
-      expiresAt: expires,
+      expiresAt: expiresAt === null ? null : new Date(expiresAt).toISOString(),
     };
   }
 
@@ -594,10 +587,7 @@ export class MockSession implements MeetingSession {
 
   rename(displayName: string) {
     return this.backend.sessionCall(this, (room, self) => {
-      const name = displayName.trim();
-      if (!name) throw new ServiceError('invalid_input', 'Enter a name so others know who you are.');
-      if (name.length > 60) throw new ServiceError('invalid_input', 'Names can be up to 60 characters.');
-      self.displayName = name;
+      self.displayName = orThrow(checkDisplayName(displayName));
       this.backend.updateParticipant(room, self);
     });
   }
@@ -665,18 +655,10 @@ function toPreview(room: RoomRecord): RoomPreview {
   };
 }
 
-/** Keeps only the base name and strips characters that are unsafe in file paths. */
-export function sanitizeFileName(name: string): string {
-  const base = name.split(/[\\/]/).pop() ?? '';
-  const cleaned = base.replace(/[<>:"|?*\u0000-\u001f]/g, '_').replace(/^\.+/, '').trim();
-  return cleaned.slice(0, 200) || 'file';
-}
-
-function randomToken(): string {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return [...bytes].map((b) => alphabet[b % alphabet.length]).join('');
+/** Returns a shared rule's value, or throws its violation as a ServiceError. */
+function orThrow<T>(result: RuleResult<T>): T {
+  if (!result.ok) throw new ServiceError(result.error.code, result.error.message);
+  return result.value;
 }
 
 function blobBytes(blob: Blob): Promise<ArrayBuffer> {

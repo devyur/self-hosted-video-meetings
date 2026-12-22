@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { isServiceError } from '../errors';
 import type { SessionEvent } from '../types';
-import { MockBackend, TEMPORARY_ROOM_GRACE_MS, sanitizeFileName } from './MockBackend';
+import { TEMPORARY_ROOM_GRACE_MS, sanitizeFileName } from '../../../../backend/src/shared/rules';
+import { MockBackend } from './MockBackend';
 import { MB } from './seed';
 
 const FRIDAY = 'fq8Zr2LkP0xa';
