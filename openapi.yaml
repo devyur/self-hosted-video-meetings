@@ -1805,9 +1805,10 @@ components:
           description: Default 50 MB (52428800).
         roomStorageBytes:
           $ref: '#/components/schemas/Bytes'
-          description: Must not exceed totalStorageBytes.
+          description: Default 500 MB (524288000). Must not exceed totalStorageBytes.
         totalStorageBytes:
           $ref: '#/components/schemas/Bytes'
+          description: Default 10 GB (10737418240).
         defaultMaxParticipants:
           type: integer
           minimum: 2

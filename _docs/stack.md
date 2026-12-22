@@ -48,8 +48,26 @@ Decided on 2026-12-21. Change it only with the owner's agreement, and record the
   - A `file:../shared` package: the same `node_modules` problem, plus a link on Windows.
   - TypeScript project references: `composite` and declaration output, which clash with the
     frontend's `noEmit`; the most configuration of all.
-- **SQLite** for rooms and settings (`node:sqlite` or better-sqlite3): one file in the data
-  folder, no database server to install. Shared files are stored as ordinary files on disk.
+- **SQLite** for rooms and settings: one file, `meetings.db`, in the data folder, no database
+  server to install. Shared files are stored as ordinary files on disk. Decided in #5:
+  - **`node:sqlite`** (`DatabaseSync`), built into Node 24: no native module to install or
+    to package into the single executable (#29), and no dependency to approve.
+  - Not better-sqlite3: it is a native module. On Windows it needs a prebuilt binary that
+    matches the Node version (or Visual Studio build tools), it has to be rebuilt on Node
+    upgrades, and a native `.node` file complicates #29. Its advantages (speed, a
+    `transaction()` helper) don't matter for a few rooms and one settings row.
+  - `node:sqlite` is not yet marked stable by Node (24.19.0 prints no warning for it). That
+    is why all SQL and every `node:sqlite` import stay in `backend/src/store/`
+    (`store/boundary.test.ts` checks it): if its API changes, one folder changes. Only
+    features present in Node 24 are used (`@types/node` is newer).
+  - Rollback-journal mode (SQLite's default, not WAL), so while the server is stopped the
+    folder holds just `meetings.db`, one file to copy or back up. A 5-second busy timeout
+    covers a backup or antivirus program briefly holding the file.
+  - The schema version is `PRAGMA user_version`; numbered migrations run on open, each in a
+    transaction.
+- **Room passwords** are stored only as salted **scrypt** hashes from `node:crypto` (N = 2^15,
+  r = 8, p = 1, 16-byte salt; the parameters are stored with each hash so they can be raised
+  later). No bcrypt or argon2 package: both would be native dependencies.
 - **Media server (SFU):** not chosen yet; issue #23 compares options that run on Windows
   (for example mediasoup).
 

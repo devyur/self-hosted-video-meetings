@@ -1,8 +1,9 @@
 # Video meetings: backend
 
 The server that runs on the host's Windows PC: Node.js, TypeScript and Fastify. So far it
-starts one process with two HTTP servers, each with a health endpoint; rooms, sessions,
-the host API and the WebSocket come in later issues.
+starts one process with two HTTP servers, each with a health endpoint, and keeps rooms and
+host settings in a SQLite file (see "Data folder"); the endpoints for rooms, sessions, the
+host API and the WebSocket come in later issues.
 
 ```sh
 npm install
@@ -60,8 +61,52 @@ $env:MEETINGS_DATA_DIR = 'C:\meetings data'
 npm run dev
 ```
 
-A bad value, a port already in use or a data folder that can't be created stops the start
-with a message saying what to change, and an exit code of 1. Nothing is left listening.
+A bad value, a port already in use, a data folder that can't be created or a database that
+can't be opened stops the start with a message saying what to change, and an exit code of 1.
+Nothing is left listening.
+
+## Data folder
+
+The data folder holds `meetings.db`, a SQLite file with the rooms (persistent and temporary,
+with their passwords stored only as salted scrypt hashes) and the host settings. Shared files
+will be stored next to it (#12). The folder and the file are created on first start; a new
+file starts with 50 MB per file, 500 MB per room, 10 GB in total and rooms for 4 people
+(`DEFAULT_HOST_SETTINGS` in `src/shared/rules.ts`), which the dashboard can change.
+
+- Stop the server before copying, moving or deleting `meetings.db`. While it runs the file is
+  open, Windows won't let it be deleted, and a copy may be taken in the middle of a write.
+  While the server is stopped the folder holds just this one file (no `-wal`, `-shm` or
+  `-journal` files), so copying it is a complete backup.
+- Deleting `meetings.db` resets rooms and settings: the next start creates an empty one with
+  the defaults. Every room link stops working.
+- Two refusals stop the start, and in both the file is left exactly as it was:
+  - `The database file "..." was written by a newer version of this server` - a newer server
+    has used this file and changed its layout. Run that newer version again (or restore a
+    backup made before it).
+  - `The file "..." is not a database this server can read` - the file is damaged or isn't
+    a SQLite file at all. Move it away (or restore a backup) and start again; the server
+    then creates a new, empty one.
+
+The schema version is kept in the file (`PRAGMA user_version`). On start, any newer schema
+steps (`src/store/migrations.ts`) run in order, each in its own transaction, so a failed step
+leaves the file at its previous version. Writes wait up to 5 seconds when another program
+(a backup tool, an antivirus scan) briefly holds the file.
+
+Only `src/store/` uses the database (`node:sqlite`, built into Node 24; `_docs/stack.md`
+says why). `startServer` opens it before listening and returns it as `RunningServer.store`
+for the routes to use; `stop()` closes the ports, then the database:
+
+```ts
+const room = await server.store.rooms.create({ name, type: 'temporary', maxParticipants: 4, password: null });
+server.store.rooms.getByJoinToken(token);          // exact and case-sensitive, or undefined
+await server.store.rooms.verifyRoomPassword(room.id, candidate);
+server.store.getSettings();                        // HostSettings, plain numbers
+```
+
+Input is checked by the shared rules (`checkNewRoom`, `checkHostSettings`) before it reaches
+the store; the tables' CHECK constraints are only a safety net and throw plain errors.
+Passwords are never trimmed but are Unicode-normalised (NFC), and are never logged or
+returned.
 
 ## Errors and validation
 
@@ -126,13 +171,17 @@ src/
   index.ts        entry point: runs the CLI with the real process (env, console, signals)
   cli.ts          load config, start, print the start lines, handle Ctrl+C / SIGTERM
   config.ts       loadConfig: environment variables to a config (a pure function)
-  server.ts       startServer: data folder, one Fastify instance per port, stop();
+  server.ts       startServer: data folder, store, one Fastify instance per port, stop();
                   createApp sets up errors and validation for both
   errors.ts       ApiError, the code-to-status table, default messages, unwrap()
   error-handler.ts  turns every error, unknown path and bad body into an Error response
   validation.ts   Ajv options, the sentences for schema violations, query/param conversion
-  shared/         meeting rules (rules.ts), used by the frontend's mock now and by the
-                  server's endpoints from #6 on:
+  store/          the database (meetings.db), the only code that uses node:sqlite:
+                  index.ts (openStore), database.ts (open, refusals, migrations),
+                  migrations.ts (the schema), rooms.ts, settings.ts, passwords.ts (scrypt);
+                  boundary.test.ts checks nothing outside it imports node:sqlite
+  shared/         meeting rules (rules.ts), used by the frontend's mock, by store/ (join
+                  tokens, default settings) and by the server's endpoints from #6 on:
                   browser-safe, imports nothing outside itself; boundary.test.ts checks
                   that. Its tests run with this folder's npm test
   *.test.ts       tests next to the code they test
@@ -143,7 +192,9 @@ vitest.config.ts      test settings
 ```
 
 Tests start the server with port 0 (any free port), so they never collide with a running
-copy on 8443 and 8444. The test that sends SIGINT and SIGTERM to a child process is skipped
+copy on 8443 and 8444. Each test uses its own temp data folder, and closes every database it
+opened before the folder is removed (Windows refuses to delete an open file); the store
+tests do it in an `afterEach`, and the CLI tests wait for their child processes to exit. The test that sends SIGINT and SIGTERM to a child process is skipped
 on Windows, where Node can't send a catchable signal to a child; the shutdown handler itself
 is tested on every platform. `build.test.ts` compiles the server with `tsconfig.build.json`
 into `node_modules/.cache/build-test/` (git-ignored; `dist/` is left alone) and runs it with

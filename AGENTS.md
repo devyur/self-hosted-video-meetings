@@ -36,9 +36,11 @@ counts as unset):
   http://127.0.0.1:8443/api/health)
 - `MEETINGS_HOST_PORT` - host port, default 8444 (health: http://127.0.0.1:8444/api/host/health)
 - `MEETINGS_DATA_DIR` - data folder, default `%LOCALAPPDATA%\VideoMeetings` on Windows,
-  `~/.local/share/video-meetings` elsewhere
+  `~/.local/share/video-meetings` elsewhere. It holds `meetings.db`
+  (rooms and settings; see `backend/README.md`, "Data folder")
 
-Tests start the server on port 0 (any free port), never on 8443 or 8444.
+Tests start the server on port 0 (any free port), never on 8443 or 8444, with a temp data
+folder, and close every database before deleting it (Windows locks open files).
 
 The host PC runs Windows. Commands and scripts must work there; don't assume `make`, `bash`
 tools in npm scripts, or Unix paths.
@@ -49,9 +51,10 @@ tools in npm scripts, or Unix paths.
 - `openapi.yaml` is the contract between frontend and backend. Change it in the same commit
   as any API change, and keep the frontend's services types in step.
 - In the frontend, only `src/services` talks to the backend. `boundary.test.ts` enforces it.
-- Meeting rules (limits, name checks, file names, quotas, join tokens, temporary-room timing)
-  live in `backend/src/shared/rules.ts`. The frontend's mock uses them now; the server's
-  endpoints will from #6 on.
+- Meeting rules (limits, name checks, file names, quotas, join tokens, temporary-room timing,
+  default host settings) live in `backend/src/shared/rules.ts`. The frontend's mock uses
+  them now, the server's store its join tokens and default settings; the server's endpoints
+  will use the rest from #6 on.
   Change them there; never copy them into the mock or the server. Files in that folder
   import nothing from outside it and use no Node-only APIs (`node:` modules, `process`,
   `Buffer`, `require`), since the browser loads them too, and never read the clock (`now` is
@@ -59,6 +62,9 @@ tools in npm scripts, or Unix paths.
 - Server errors are thrown as `ApiError` (`backend/src/errors.ts`) or come from the shared
   rules (`unwrap()`), never built by hand; route schemas check shape, the shared rules check
   values (see `backend/README.md`, "Errors and validation").
+- Only `backend/src/store/` talks to the database (`node:sqlite`, `meetings.db`); other code
+  uses the `Store` it returns. Room passwords are stored only as scrypt hashes and are never
+  logged or returned.
 - Don't add a dependency without asking. Libraries named in `_docs/stack.md`, or in a groomed
   issue's constraints, count as approved.
 - Never commit real IP addresses, Tailscale machine or tailnet names, or personal emails. Use

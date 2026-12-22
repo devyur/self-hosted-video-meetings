@@ -155,8 +155,12 @@ history is temporary by default.
 -   Users can download files individually or download all room files
     together as a ZIP archive.
 -   Storage limits are configurable at two levels:
-    -   Maximum storage per room.
-    -   Maximum total storage across the application.
+    -   Maximum storage per room: default **500 MB**.
+    -   Maximum total storage across the application: default
+        **10 GB**.
+-   The defaults (50 MB per file, 500 MB per room, 10 GB in total)
+    are what a new server starts with; the host can change them in the
+    dashboard (settled in #5).
 -   The dashboard should show storage usage.
 -   Optional local backups can copy shared files to another folder or
     drive.
@@ -422,6 +426,8 @@ itself, as if it were public:
 Resolved on 2026-12-22: public reachability, TURN provider, media
 topology, signaling deployment, and HTTPS/domain (all by the Tailscale
 decision in section 4).
+Resolved on 2026-12-22 in #5: storage defaults (500 MB per room and
+10 GB in total, as in section 3).
 
 1.  **Participant access method:** machine sharing or inviting users;
     confirm that a shared participant's browser resolves the host's
@@ -439,8 +445,6 @@ decision in section 4).
     document limitations such as background suspension, OS-dependent
     camera/speaker selection, and Tailscale using the phone's single VPN
     slot.
-7.  **Storage defaults:** Select default per-room and total quotas, in
-    addition to the agreed 50 MB per-file default.
 
 ## 11. Suggested development stages
 
@@ -571,7 +575,9 @@ decision in section 4).
 
   Downloads                           Individual files and ZIP
 
-  Storage limits                      Per-room and overall
+  Storage limits                      Per-room (default 500 MB) and
+                                      overall (default 10 GB),
+                                      configurable
 
   Backups                             Optional local backup
 
