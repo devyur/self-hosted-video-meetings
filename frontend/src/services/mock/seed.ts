@@ -1,3 +1,4 @@
+import { DEFAULT_HOST_SETTINGS } from '../../../../backend/src/shared/rules';
 import type { BackupSettings, HostSettings, RoomType } from '../types';
 
 export const MB = 1024 * 1024;
@@ -100,12 +101,8 @@ export const SEED_ROOMS: SeedRoom[] = [
   },
 ];
 
-export const SEED_SETTINGS: HostSettings = {
-  maxFileBytes: 50 * MB,
-  roomStorageBytes: 500 * MB,
-  totalStorageBytes: 10 * GB,
-  defaultMaxParticipants: 4,
-};
+/** The server's defaults for a new database (#5), so the mock starts where the real server does. */
+export const SEED_SETTINGS: HostSettings = { ...DEFAULT_HOST_SETTINGS };
 
 export function seedBackup(now: number): BackupSettings {
   return { enabled: true, folder: 'D:\\Backups\\Meetings', lastRunAt: new Date(now - 60 * MINUTE).toISOString() };

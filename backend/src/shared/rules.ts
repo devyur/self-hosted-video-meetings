@@ -154,6 +154,18 @@ export interface HostSettingsInput extends StorageLimits {
 }
 
 /**
+ * The host settings a new server starts with (spec section 12; changeable in the dashboard):
+ * 50 MiB per file (`openapi.yaml` `HostSettings`), 500 MiB per room, 10 GiB in total and
+ * rooms for 4 people. The server's new database and the frontend's mock both start from these.
+ */
+export const DEFAULT_HOST_SETTINGS: Readonly<HostSettingsInput> = Object.freeze({
+  maxFileBytes: 50 * 1024 * 1024,
+  roomStorageBytes: 500 * 1024 * 1024,
+  totalStorageBytes: 10 * 1024 * 1024 * 1024,
+  defaultMaxParticipants: 4,
+});
+
+/**
  * Checks new host settings (`openapi.yaml` `HostSettings`): the byte limits whole numbers
  * above zero, the default room size a whole number from 2 to 16, and room storage within
  * total storage (equal is allowed).

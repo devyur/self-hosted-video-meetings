@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CHAT_TEXT_MAX_LENGTH,
+  DEFAULT_HOST_SETTINGS,
   DISPLAY_NAME_MAX_LENGTH,
   FILE_NAME_MAX_LENGTH,
   MAX_PARTICIPANTS,
@@ -195,6 +196,17 @@ describe('checkHostSettings', () => {
 
   it('accepts good settings', () => {
     expect(checkHostSettings(good)).toEqual(accepted);
+  });
+
+  it('accepts the defaults, which are 50 MiB per file, 500 MiB per room, 10 GiB in total and 4 people', () => {
+    expect(DEFAULT_HOST_SETTINGS).toEqual({
+      maxFileBytes: 52_428_800,
+      roomStorageBytes: 524_288_000,
+      totalStorageBytes: 10_737_418_240,
+      defaultMaxParticipants: 4,
+    });
+    expect(Object.isFrozen(DEFAULT_HOST_SETTINGS)).toBe(true);
+    expect(checkHostSettings(DEFAULT_HOST_SETTINGS)).toEqual(accepted);
   });
 
   it('refuses byte limits that are not whole numbers above zero', () => {
