@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -198,6 +198,41 @@ describe('entry point (child process)', () => {
     } finally {
       await busy.close();
     }
+  }, 30_000);
+
+  it('exits with a non-zero code when the participant port is in use, and leaves the host port closed', async () => {
+    const busy = await occupyPort();
+    const hostPort = await freePort();
+    try {
+      const child = runEntryPoint({
+        MEETINGS_PARTICIPANT_PORT: String(busy.port),
+        MEETINGS_HOST_PORT: String(hostPort),
+        MEETINGS_DATA_DIR: path.join(tempRoot, 'busy participant port'),
+      });
+      expect(await child.exited).not.toBe(0);
+      expect(child.stderr()).toContain(String(busy.port));
+      expect(child.stderr()).toContain('MEETINGS_PARTICIPANT_PORT');
+      expect(child.stdout()).not.toContain('Participant port:');
+      expect((await tryConnect('127.0.0.1', hostPort)).kind).toBe('refused');
+    } finally {
+      await busy.close();
+    }
+  }, 30_000);
+
+  it('exits with 1, naming the path, when MEETINGS_DATA_DIR is an existing file', async () => {
+    const file = path.join(tempRoot, 'data dir is a file');
+    await writeFile(file, 'not a folder');
+    const [participantPort, hostPort] = [await freePort(), await freePort()];
+    const child = runEntryPoint({
+      MEETINGS_PARTICIPANT_PORT: String(participantPort),
+      MEETINGS_HOST_PORT: String(hostPort),
+      MEETINGS_DATA_DIR: file,
+    });
+    expect(await child.exited).toBe(1);
+    expect(child.stderr()).toContain(file);
+    expect(child.stdout()).not.toContain('Participant port:');
+    expect((await tryConnect('127.0.0.1', participantPort)).kind).toBe('refused');
+    expect((await tryConnect('127.0.0.1', hostPort)).kind).toBe('refused');
   }, 30_000);
 
   it('starts on the configured ports and prints the three start lines', async () => {

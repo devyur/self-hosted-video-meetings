@@ -129,7 +129,9 @@ vitest.config.ts      test settings
 Tests start the server with port 0 (any free port), so they never collide with a running
 copy on 8443 and 8444. The test that sends SIGINT and SIGTERM to a child process is skipped
 on Windows, where Node can't send a catchable signal to a child; the shutdown handler itself
-is tested on every platform.
+is tested on every platform. `build.test.ts` compiles the server with `tsconfig.build.json`
+into `node_modules/.cache/build-test/` (git-ignored; `dist/` is left alone) and runs it with
+`node`, like `npm start`.
 
 The code is ES modules throughout (`"type": "module"`, `NodeNext` module resolution), so
 relative imports in `src/` need the `.js` extension (`import { x } from './rooms.js'`),
