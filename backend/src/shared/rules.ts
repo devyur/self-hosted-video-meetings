@@ -3,7 +3,14 @@
  *
  * Plain functions with no side effects: they never throw and never read the clock. Each
  * check returns either the accepted value or a violation `{ code, message }`, which the
- * caller wraps in its own error type (the mock's `ServiceError`, the server's API error).
+ * caller wraps in its own error type (the mock's `ServiceError`, the server's `ApiError`
+ * through `unwrap()` in `../errors.ts`).
+ *
+ * The rules: display names (up to 60 characters) and chat text (up to 2000), room capacity,
+ * file names and upload quotas, new rooms (a name up to 80 characters, 2 to 16 people), host
+ * settings (byte limits whole numbers above zero, room storage within total storage, default
+ * room size 2 to 16), join tokens and temporary-room timing. Lengths are measured after
+ * trimming. On the server these run after the route's schema has checked the request's shape.
  *
  * This file is loaded by Node (compiled to `dist/shared/rules.js`) and by the browser
  * (through Vite), so it uses only what both have: no imports from outside this folder,
@@ -14,6 +21,8 @@
 export const DISPLAY_NAME_MAX_LENGTH = 60;
 /** Longest chat message, after trimming (`openapi.yaml` `ChatMessage.text`). */
 export const CHAT_TEXT_MAX_LENGTH = 2000;
+/** Longest room name, after trimming (`openapi.yaml` `CreateRoomRequest.name`). */
+export const ROOM_NAME_MAX_LENGTH = 80;
 /** Longest stored file name (`openapi.yaml` `SharedFile.name`). */
 export const FILE_NAME_MAX_LENGTH = 200;
 /** Fewest and most people a room can allow (`openapi.yaml` `CreateRoomRequest.maxParticipants`). */
@@ -127,6 +136,9 @@ export interface NewRoom {
 export function checkNewRoom(input: NewRoomInput): RuleResult<NewRoom> {
   const name = input.name.trim();
   if (!name) return fail('invalid_input', 'Give the room a name.');
+  if (name.length > ROOM_NAME_MAX_LENGTH) {
+    return fail('invalid_input', `Room names can be up to ${ROOM_NAME_MAX_LENGTH} characters.`);
+  }
   if (
     !Number.isInteger(input.maxParticipants) ||
     input.maxParticipants < MIN_PARTICIPANTS ||
@@ -141,11 +153,22 @@ export interface HostSettingsInput extends StorageLimits {
   defaultMaxParticipants: number;
 }
 
-/** Checks new host settings: every value a positive number, and room storage within total storage. */
+/**
+ * Checks new host settings (`openapi.yaml` `HostSettings`): the byte limits whole numbers
+ * above zero, the default room size a whole number from 2 to 16, and room storage within
+ * total storage (equal is allowed).
+ */
 export function checkHostSettings(settings: HostSettingsInput): RuleResult<void> {
-  const values: unknown[] = Object.values(settings);
-  if (values.some((v) => !Number.isFinite(v) || (v as number) <= 0)) {
-    return fail('invalid_input', 'Limits must be positive numbers.');
+  const bytes = [settings.maxFileBytes, settings.roomStorageBytes, settings.totalStorageBytes];
+  if (bytes.some((v) => !Number.isSafeInteger(v) || v <= 0)) {
+    return fail('invalid_input', 'Storage limits must be whole numbers above zero.');
+  }
+  const max = settings.defaultMaxParticipants;
+  if (!Number.isInteger(max) || max < MIN_PARTICIPANTS || max > MAX_PARTICIPANTS) {
+    return fail(
+      'invalid_input',
+      `Default max people must be a whole number from ${MIN_PARTICIPANTS} to ${MAX_PARTICIPANTS}.`,
+    );
   }
   if (settings.roomStorageBytes > settings.totalStorageBytes) {
     return fail('invalid_input', 'Storage per room cannot be more than total storage.');

@@ -5,6 +5,7 @@ import {
   FILE_NAME_MAX_LENGTH,
   MAX_PARTICIPANTS,
   MIN_PARTICIPANTS,
+  ROOM_NAME_MAX_LENGTH,
   TEMPORARY_ROOM_GRACE_MS,
   TOKEN_ALPHABET,
   checkChatText,
@@ -29,6 +30,7 @@ describe('limits', () => {
     expect(DISPLAY_NAME_MAX_LENGTH).toBe(60);
     expect(CHAT_TEXT_MAX_LENGTH).toBe(2000);
     expect(FILE_NAME_MAX_LENGTH).toBe(200);
+    expect(ROOM_NAME_MAX_LENGTH).toBe(80);
     expect(MIN_PARTICIPANTS).toBe(2);
     expect(MAX_PARTICIPANTS).toBe(16);
     expect(TEMPORARY_ROOM_GRACE_MS).toBe(10 * 60 * 1000);
@@ -169,6 +171,16 @@ describe('checkNewRoom', () => {
     }
   });
 
+  it('accepts a name of 80 characters after trimming and refuses 81', () => {
+    expect(checkNewRoom({ name: ` ${'r'.repeat(80)} `, maxParticipants: 4 })).toMatchObject({
+      ok: true,
+      value: { name: 'r'.repeat(80) },
+    });
+    expect(checkNewRoom({ name: 'r'.repeat(81), maxParticipants: 4 })).toEqual(
+      invalid('Room names can be up to 80 characters.'),
+    );
+  });
+
   it('turns an empty password into no password and keeps a real one', () => {
     expect(checkNewRoom({ name: 'A', maxParticipants: 4, password: '' })).toMatchObject({ value: { password: null } });
     expect(checkNewRoom({ name: 'A', maxParticipants: 4, password: 'pw' })).toMatchObject({ value: { password: 'pw' } });
@@ -177,22 +189,44 @@ describe('checkNewRoom', () => {
 
 describe('checkHostSettings', () => {
   const good = { maxFileBytes: 10, roomStorageBytes: 100, totalStorageBytes: 1000, defaultMaxParticipants: 8 };
-  const notPositive = invalid('Limits must be positive numbers.');
+  const badBytes = invalid('Storage limits must be whole numbers above zero.');
+  const badDefaultMax = invalid('Default max people must be a whole number from 2 to 16.');
+  const accepted = { ok: true, value: undefined };
 
-  it('refuses a value that is not a positive finite number', () => {
-    const fields = ['maxFileBytes', 'roomStorageBytes', 'totalStorageBytes', 'defaultMaxParticipants'] as const;
+  it('accepts good settings', () => {
+    expect(checkHostSettings(good)).toEqual(accepted);
+  });
+
+  it('refuses byte limits that are not whole numbers above zero', () => {
+    const fields = ['maxFileBytes', 'roomStorageBytes', 'totalStorageBytes'] as const;
     for (const field of fields) {
-      for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-        expect(checkHostSettings({ ...good, [field]: bad }), `${field} = ${bad}`).toEqual(notPositive);
+      for (const bad of [1.5, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53]) {
+        expect(checkHostSettings({ ...good, [field]: bad }), `${field} = ${bad}`).toEqual(badBytes);
       }
     }
+  });
+
+  it('accepts byte limits from 1 to 10 GiB', () => {
+    const tenGiB = 10 * 1024 ** 3;
+    expect(checkHostSettings({ ...good, maxFileBytes: 1, roomStorageBytes: 1, totalStorageBytes: 1 })).toEqual(accepted);
+    expect(checkHostSettings({ ...good, maxFileBytes: tenGiB, roomStorageBytes: tenGiB, totalStorageBytes: tenGiB })).toEqual(
+      accepted,
+    );
+  });
+
+  it('refuses a default room size that is not a whole number from 2 to 16', () => {
+    for (const bad of [1, 17, 2.5, Number.NaN, 0, -1, Number.POSITIVE_INFINITY]) {
+      expect(checkHostSettings({ ...good, defaultMaxParticipants: bad }), String(bad)).toEqual(badDefaultMax);
+    }
+    expect(checkHostSettings({ ...good, defaultMaxParticipants: 2 })).toEqual(accepted);
+    expect(checkHostSettings({ ...good, defaultMaxParticipants: 16 })).toEqual(accepted);
   });
 
   it('refuses room storage above total storage and accepts it equal', () => {
     expect(checkHostSettings({ ...good, roomStorageBytes: 1001 })).toEqual(
       invalid('Storage per room cannot be more than total storage.'),
     );
-    expect(checkHostSettings({ ...good, roomStorageBytes: 1000 })).toEqual({ ok: true, value: undefined });
+    expect(checkHostSettings({ ...good, roomStorageBytes: 1000 })).toEqual(accepted);
   });
 });
 

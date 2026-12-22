@@ -310,6 +310,17 @@ describe('host', () => {
     await expectCode(api.host.updateSettings({ ...settings, roomStorageBytes: settings.totalStorageBytes + 1 }), 'invalid_input');
   });
 
+  it('applies the openapi.yaml checks the shared rules gained in #4', async () => {
+    const { api } = setup();
+    const settings = await api.host.getSettings();
+    await expectCode(api.host.updateSettings({ ...settings, defaultMaxParticipants: 1 }), 'invalid_input');
+    await expectCode(api.host.updateSettings({ ...settings, maxFileBytes: 1.5 }), 'invalid_input');
+    expect(await api.host.getSettings()).toEqual(settings); // nothing was saved
+
+    await expectCode(api.host.createRoom({ name: 'r'.repeat(81), type: 'persistent', maxParticipants: 4 }), 'invalid_input');
+    expect((await api.host.createRoom({ name: 'r'.repeat(80), type: 'persistent', maxParticipants: 4 })).name).toHaveLength(80);
+  });
+
   it('toggles and runs backups', async () => {
     const { api, advance } = setup();
     expect((await api.host.setBackupEnabled(false)).enabled).toBe(false);
