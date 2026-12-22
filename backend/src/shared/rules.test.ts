@@ -180,9 +180,11 @@ describe('checkHostSettings', () => {
   const notPositive = invalid('Limits must be positive numbers.');
 
   it('refuses a value that is not a positive finite number', () => {
-    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-      expect(checkHostSettings({ ...good, maxFileBytes: bad })).toEqual(notPositive);
-      expect(checkHostSettings({ ...good, defaultMaxParticipants: bad })).toEqual(notPositive);
+    const fields = ['maxFileBytes', 'roomStorageBytes', 'totalStorageBytes', 'defaultMaxParticipants'] as const;
+    for (const field of fields) {
+      for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+        expect(checkHostSettings({ ...good, [field]: bad }), `${field} = ${bad}`).toEqual(notPositive);
+      }
     }
   });
 
@@ -222,6 +224,8 @@ describe('temporary rooms', () => {
 
 describe('randomToken', () => {
   it('is 16 characters from the alphabet and matches the openapi join-token pattern', () => {
+    // A-Z without I and O, a-z without l, digits 2-9: no characters that are easy to confuse.
+    expect(TOKEN_ALPHABET).toBe('ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789');
     expect(TOKEN_ALPHABET).toHaveLength(57);
     for (let i = 0; i < 50; i += 1) {
       const token = randomToken();
