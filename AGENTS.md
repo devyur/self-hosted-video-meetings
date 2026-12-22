@@ -23,10 +23,22 @@ Playwright's browser is installed once with `npx playwright install chromium`.
 Run from `backend/`:
 
 - `npm install` - install dependencies
-- `npm run dev` - run `src/index.ts` directly, re-running it on changes (Ctrl+C stops it)
+- `npm run dev` - start the server from `src/index.ts`, restarting it on changes (Ctrl+C stops it)
 - `npm test` - the whole backend suite (Vitest, Node environment)
 - `npm run typecheck` - TypeScript check
-- `npm run build` - compile `src/` to `dist/`; run the result with `node dist/index.js`
+- `npm run build` - compile `src/` to `dist/`
+- `npm start` - run the built server (`dist/index.js`; run `npm run build` first)
+
+The server listens on 127.0.0.1 only, on two ports. Environment variables (an empty value
+counts as unset):
+
+- `MEETINGS_PARTICIPANT_PORT` - participant port, default 8443 (health:
+  http://127.0.0.1:8443/api/health)
+- `MEETINGS_HOST_PORT` - host port, default 8444 (health: http://127.0.0.1:8444/api/host/health)
+- `MEETINGS_DATA_DIR` - data folder, default `%LOCALAPPDATA%\VideoMeetings` on Windows,
+  `~/.local/share/video-meetings` elsewhere
+
+Tests start the server on port 0 (any free port), never on 8443 or 8444.
 
 The host PC runs Windows. Commands and scripts must work there; don't assume `make`, `bash`
 tools in npm scripts, or Unix paths.
