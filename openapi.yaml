@@ -1,0 +1,1698 @@
+openapi: 3.1.0
+info:
+  title: Video meetings host server API
+  version: 0.2.0
+  summary: HTTP API between the browser app and the host PC.
+  description: |
+    The API the frontend's services layer (`frontend/src/services/MeetingServices.ts`) calls.
+    Each operation names the method it implements in `x-client-method`. The in-memory mock
+    (`frontend/src/services/mock/MockBackend.ts`) follows the same rules, and its tests
+    describe the expected behaviour in detail.
+
+    ## Three groups of endpoints
+
+    | Group | Path prefix | Who calls it | Authentication |
+    | --- | --- | --- | --- |
+    | Rooms | `/api/rooms` | Anyone with a join link | None. The unguessable join token in the path is the access control. A room password, if set, is checked when joining. |
+    | Session | `/api/session` | A participant who has joined | `participantToken`, returned by the join call |
+    | Host | `/api/host` | The host dashboard | `hostToken`, and only served on the host port (below) |
+
+    ## Two ports
+
+    The server listens on two ports, both on the PC's loopback address (127.0.0.1):
+
+    | Port | Serves | Reached by |
+    | --- | --- | --- |
+    | Participant port (default 8443) | The meeting app, `/api/rooms`, `/api/session` and media signaling | Participants, through `tailscale serve`, which publishes it at the PC's private `https://<pc-name>.<tailnet>.ts.net` address |
+    | Host port (default 8444) | The dashboard and `/api/host` | Only the host PC. Never published through `tailscale serve` or any tunnel. |
+
+    Host endpoints don't exist on the participant port (404). The split matters because
+    `tailscale serve`, like most tunnels, delivers remote requests from 127.0.0.1, so a
+    "loopback only" check on a shared port would let any participant reach the dashboard.
+
+    ## Errors
+
+    Every error response is an `Error` object. The client maps `code` to its
+    `ServiceError` codes; `message` is safe to show to people. If the server can't be
+    reached at all (stopped, restarting, no network), the client reports
+    `server_unavailable`.
+
+    ## Live updates
+
+    Server-to-client events (people joining and leaving, chat, uploads, the active speaker,
+    connection quality) arrive over the WebSocket at `/api/session/events`. OpenAPI can't
+    fully describe a WebSocket, so that operation documents the handshake. The messages are
+    the `ClientSocketMessage` and `SessionEvent` schemas.
+
+    ## Media
+
+    Audio and video go through a media server (SFU) on the host PC: each participant sends
+    their camera and microphone to it once, and it forwards the other participants' streams.
+    Each participant has one WebRTC connection, to the SFU. Its setup (SDP offers and
+    answers, ICE candidates, which track belongs to whom) travels over the same WebSocket as
+    the room events; see `MediaSignal` messages.
+
+    The protocol uses standard SDP, so the SFU behind it can be replaced (another library, a
+    cloud server, a managed service) without changing the client. Where the client connects
+    and which relay servers it uses come from `media` in the join response, never from the
+    client's own configuration.
+
+    Not in the frontend yet: the services layer has no media connection so far, so these
+    parts are marked `x-client-method: none yet`.
+
+    ## Not HTTP calls
+
+    `MeetingSession.watchAudioLevels` is measured in the browser from incoming WebRTC audio,
+    so it has no endpoint. `MeetingSession.reconnect` reopens the WebSocket, then calls
+    `GET /api/session` to catch up.
+
+    ## Changes in 0.2.0
+
+    - Connectivity is a private Tailscale network (spec section 4); the public tunnel is gone.
+    - Dashboard and host API moved to a separate, loopback-only host port.
+    - Added the media setup: `media` in the join response and `MediaSignal` socket messages.
+    - `ServerStatus` gained a `tailscale` field.
+
+    ## Conventions
+
+    JSON bodies use camelCase. Times are ISO-8601 UTC strings. Sizes are whole bytes. IDs and
+    tokens are opaque strings.
+
+servers:
+  - url: https://{pcName}.{tailnet}.ts.net
+    description: Participant port, as published inside the Tailscale network by `tailscale serve`.
+    variables:
+      pcName:
+        default: my-pc
+      tailnet:
+        default: example-tailnet
+  - url: http://127.0.0.1:{participantPort}
+    description: Participant port on the host PC itself, as `tailscale serve` reaches it.
+    variables:
+      participantPort:
+        default: '8443'
+
+tags:
+  - name: Rooms
+    description: Before joining. No authentication.
+  - name: Session
+    description: Inside a meeting. Needs the participant token from joining.
+  - name: Host
+    description: Host dashboard. Needs a host token; served only on the host port.
+
+paths:
+  /api/rooms/{joinToken}:
+    parameters:
+      - $ref: '#/components/parameters/JoinToken'
+    get:
+      tags: [Rooms]
+      operationId: getRoomPreview
+      x-client-method: RoomsService.getPreview
+      summary: Room details for the pre-join screen
+      description: Shows how many people are in the room but never their names.
+      security: []
+      responses:
+        '200':
+          description: The room.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomPreview'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServerUnavailable'
+
+  /api/rooms/{joinToken}/join:
+    parameters:
+      - $ref: '#/components/parameters/JoinToken'
+    post:
+      tags: [Rooms]
+      operationId: joinRoom
+      x-client-method: RoomsService.join
+      summary: Join a room
+      description: |
+        Adds the caller to the room and returns a participant token and everything the
+        meeting screen needs. Nobody receives the caller's media before this succeeds.
+        The caller's own entry in `session.participants` has `isSelf: true`.
+
+        Rate limited per client, to slow down password guessing. Requests arrive from
+        `tailscale serve` on 127.0.0.1, so the client is identified by the forwarding headers
+        it adds (confirm the exact header during implementation). These headers are trusted
+        only on the participant port.
+
+        `media` says how to connect audio and video; see the Media section above.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinRequest'
+      responses:
+        '201':
+          description: Joined.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JoinResponse'
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '403':
+          description: Wrong or missing room password (`wrong_password`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: wrong_password
+                message: That password doesn't match.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The room is full (`room_full`). There is no waiting queue.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: room_full
+                message: Friday catch-up allows 4 people and all of them are in the call.
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServerUnavailable'
+
+  /api/session:
+    get:
+      tags: [Session]
+      operationId: getSession
+      x-client-method: MeetingSession.reconnect
+      summary: Current state of the caller's room
+      description: Used after reconnecting, to catch up on anything missed while the socket was closed.
+      security:
+        - participantToken: []
+      responses:
+        '200':
+          description: The room as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionSnapshot'
+        '401':
+          $ref: '#/components/responses/NotInRoom'
+        '503':
+          $ref: '#/components/responses/ServerUnavailable'
+    delete:
+      tags: [Session]
+      operationId: leaveRoom
+      x-client-method: MeetingSession.leave
+      summary: Leave the room
+      description: |
+        Frees the seat and ends the token. Everyone else gets `participant-left`. Calling it
+        again succeeds without doing anything.
+
+        The client also calls this when the page closes, with `fetch(..., { keepalive: true })`.
+        If that never arrives (crash, lost network), the server ends any session whose
+        socket has been closed for longer than a short grace period.
+      security:
+        - participantToken: []
+      responses:
+        '204':
+          description: Left.
+        '503':
+          $ref: '#/components/responses/ServerUnavailable'
+
+  /api/session/me:
+    patch:
+      tags: [Session]
+      operationId: updateSelf
+      x-client-method: MeetingSession.rename, MeetingSession.setMedia
+      summary: Change your display name or mic and camera state
+      description: |
+        Send only the fields that change. Everyone gets `participant-updated`. A rename shows
+        no notice to the others.
+      security:
+        - participantToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSelfRequest'
+      responses:
+        '204':
+          description: Updated.
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/NotInRoom'
+        '503':
+          $ref: '#/components/responses/ServerUnavailable'
+
+  /api/session/messages:
+    post:
+      tags: [Session]
+      operationId: sendChatMessage
+      x-client-method: MeetingSession.sendChat
+      summary: Send a chat message
+      description: |
+        Leading and trailing spaces are trimmed. Everyone, sender included, gets
+        `chat-message`, and the client adds messages only from that event, so it never shows
+        a message twice. Chat history is temporary and is not stored with the room.
+      security:
+        - participantToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMessageRequest'
+      responses:
+        '201':
+          description: Sent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatMessage'
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/NotInRoom'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServerUnavailable'
+
+  /api/session/files:
+    post:
+      tags: [Session]
+      operationId: uploadFile
+      x-client-method: MeetingSession.uploadFile
+      summary: Upload a file to the room
+      description: |
+        Stored on the host PC. Everyone gets `file-uploaded`, which carries the room's new
+        storage use. The server enforces the size and storage limits itself, whatever the
+        browser checked. It keeps only the base name with unsafe characters replaced, never
+        runs or renders the file, and always serves it back as a download.
+
+        The client shows progress from the upload's progress events.
+      security:
+        - participantToken: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: One file. Larger than `maxFileBytes` is refused.
+            encoding:
+              file:
+                contentType: application/octet-stream
+      responses:
+        '201':
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SharedFile'
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/NotInRoom'
+        '413':
+          description: Larger than the per-file limit (`file_too_large`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServerUnavailable'
+        '507':
+          description: The room's storage (`room_storage_full`) or the host's total storage (`total_storage_full`) is full.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/session/files/{fileId}:
+    parameters:
+      - $ref: '#/components/parameters/FileId'
+    get:
+      tags: [Session]
+      operationId: downloadFile
+      x-client-method: MeetingSession.downloadFile
+      summary: Download one of the room's files
+      description: Only files of the caller's own room. Always served as an attachment, never inline.
+      security:
+        - participantToken: []
+      responses:
+        '200':
+          description: The file's bytes.
+          headers:
+            Content-Disposition:
+              $ref: '#/components/headers/AttachmentDisposition'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/NoSniff'
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/NotInRoom'
+        '404':
+          description: No such file in the caller's room (`not_found`), for instance because the host deleted it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/ServerUnavailable'
+
+  /api/session/files.zip:
+    get:
+      tags: [Session]
+      operationId: downloadAllFiles
+      x-client-method: MeetingSession.downloadAllFiles
+      summary: Download all of the room's files as one ZIP
+      description: Files with the same name are numbered inside the archive ("notes (2).txt") so none overwrite each other.
+      security:
+        - participantToken: []
+      responses:
+        '200':
+          description: A ZIP archive. It may be empty.
+          headers:
+            Content-Disposition:
+              $ref: '#/components/headers/AttachmentDisposition'
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/NotInRoom'
+        '503':
+          $ref: '#/components/responses/ServerUnavailable'
+
+  /api/session/events:
+    get:
+      tags: [Session]
+      operationId: sessionEvents
+      x-client-method: MeetingSession.subscribe
+      x-websocket: true
+      summary: WebSocket for live room events
+      description: |
+        Upgrade to a WebSocket (`wss://` through Tailscale). Browsers can't set headers on a
+        WebSocket, and a token in the URL would end up in logs, so the token goes in the
+        first message instead.
+
+        1. Client sends `{"type":"auth","token":"<participant token>"}` within 5 seconds.
+        2. Server replies `{"type":"ready"}`, then sends `SessionEvent` messages as things happen.
+        3. Client sends `{"type":"ping"}` every 20 seconds; server answers `{"type":"pong"}`.
+        4. Media setup (`MediaSignal` messages, both directions):
+           - The client creates an `RTCPeerConnection` with `media` from the join response,
+             adds its microphone and camera (if on), and sends `media-offer`. The server
+             replies `media-answer`.
+           - Both sides send `media-candidate` as they find network paths.
+           - When someone joins, leaves, or turns a camera on, the server sends a new
+             `media-offer` with the changed tracks, and the client replies `media-answer`.
+             If both sides offer at once, the client rolls back its own offer and accepts
+             the server's (the server never rolls back).
+           - Before or with each change, the server sends `media-tracks`, saying which
+             participant each track (by `mid`) belongs to.
+           - The client sends `media-preference` to ask for less or no video from someone,
+             e.g. a small grid tile, focus mode, or "hide video for me".
+           - To recover a broken connection, the client sends a new `media-offer` with an
+             ICE restart.
+
+        Close codes:
+        - 4001: token missing, wrong or ended.
+        - 4004: the host deleted the room.
+        - 4008: no ping for 60 seconds.
+
+        Media setup failures don't close the socket; the server sends `media-error`.
+
+        When the socket drops, the client shows "reconnecting", reopens it with the same
+        token, then calls `GET /api/session`. While the host server is stopped, the client
+        shows "connection lost" and keeps retrying.
+      security:
+        - participantToken: []
+      parameters:
+        - name: Upgrade
+          in: header
+          required: true
+          schema:
+            type: string
+            const: websocket
+      responses:
+        '101':
+          description: Switched to WebSocket. Messages are `ClientSocketMessage` (client to server) and `ServerSocketMessage` (server to client).
+        '426':
+          description: The request was not a WebSocket upgrade.
+
+  /api/host/login:
+    servers:
+      - url: http://127.0.0.1:{hostPort}
+        description: Host port. Loopback only, never published.
+        variables:
+          hostPort:
+            default: '8444'
+    post:
+      tags: [Host]
+      operationId: hostLogin
+      x-client-method: none yet
+      summary: Exchange the launcher's one-time code for a host token
+      description: |
+        The Windows launcher opens the dashboard at `http://127.0.0.1:{hostPort}/dashboard#code=<one-time code>`.
+        The dashboard posts the code here and keeps the token for its other calls. A code
+        works once and expires after 2 minutes.
+
+        Not called by the frontend yet: the dashboard needs a login step added.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  minLength: 16
+      responses:
+        '200':
+          description: Logged in.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [hostToken, expiresAt]
+                properties:
+                  hostToken:
+                    type: string
+                  expiresAt:
+                    type: string
+                    format: date-time
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/host/status:
+    servers:
+      - url: http://127.0.0.1:{hostPort}
+        description: Host port. Loopback only, never published.
+        variables:
+          hostPort:
+            default: '8444'
+    get:
+      tags: [Host]
+      operationId: getServerStatus
+      x-client-method: HostService.getStatus
+      summary: Meeting server status
+      security:
+        - hostToken: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ServerStatus'
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+
+  /api/host/server/start:
+    servers:
+      - url: http://127.0.0.1:{hostPort}
+        description: Host port. Loopback only, never published.
+        variables:
+          hostPort:
+            default: '8444'
+    post:
+      tags: [Host]
+      operationId: startServer
+      x-client-method: HostService.startServer
+      summary: Start the meeting server
+      description: Rooms, room settings and files kept from before are available again. Starting a running server does nothing.
+      security:
+        - hostToken: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ServerStatus'
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+
+  /api/host/server/stop:
+    servers:
+      - url: http://127.0.0.1:{hostPort}
+        description: Host port. Loopback only, never published.
+        variables:
+          hostPort:
+            default: '8444'
+    post:
+      tags: [Host]
+      operationId: stopServer
+      x-client-method: HostService.stopServer
+      summary: Stop the meeting server
+      description: Everyone in a meeting sees "connection lost". Guests can't join until it starts again. The dashboard keeps working.
+      security:
+        - hostToken: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ServerStatus'
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+
+  /api/host/server/restart:
+    servers:
+      - url: http://127.0.0.1:{hostPort}
+        description: Host port. Loopback only, never published.
+        variables:
+          hostPort:
+            default: '8444'
+    post:
+      tags: [Host]
+      operationId: restartServer
+      x-client-method: HostService.restartServer
+      summary: Restart the meeting server
+      description: People in a meeting are reconnected automatically. A temporary room's 10-minute empty countdown isn't triggered just because of the restart.
+      security:
+        - hostToken: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ServerStatus'
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+
+  /api/host/rooms:
+    servers:
+      - url: http://127.0.0.1:{hostPort}
+        description: Host port. Loopback only, never published.
+        variables:
+          hostPort:
+            default: '8444'
+    get:
+      tags: [Host]
+      operationId: listRooms
+      x-client-method: HostService.listRooms
+      summary: All rooms
+      description: Temporary rooms that have been empty for 10 minutes are already gone.
+      security:
+        - hostToken: []
+      responses:
+        '200':
+          description: Rooms, oldest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RoomSummary'
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+    post:
+      tags: [Host]
+      operationId: createRoom
+      x-client-method: HostService.createRoom
+      summary: Create a room
+      description: |
+        The server makes an unguessable join token. The password is stored only as a salted
+        hash. A new temporary room starts its 10-minute empty countdown right away.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRoomRequest'
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomSummary'
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+
+  /api/host/rooms/{roomId}:
+    servers:
+      - url: http://127.0.0.1:{hostPort}
+        description: Host port. Loopback only, never published.
+        variables:
+          hostPort:
+            default: '8444'
+    parameters:
+      - name: roomId
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      tags: [Host]
+      operationId: deleteRoom
+      x-client-method: HostService.deleteRoom
+      summary: Delete a room
+      description: Its link stops working and anyone in it is disconnected (socket close 4004). Its shared files stay until deleted separately.
+      security:
+        - hostToken: []
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/host/files:
+    servers:
+      - url: http://127.0.0.1:{hostPort}
+        description: Host port. Loopback only, never published.
+        variables:
+          hostPort:
+            default: '8444'
+    get:
+      tags: [Host]
+      operationId: listAllFiles
+      x-client-method: HostService.listFiles
+      summary: Every shared file, across rooms
+      description: Includes files of rooms that no longer exist.
+      security:
+        - hostToken: []
+      responses:
+        '200':
+          description: Files, newest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/HostFile'
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+
+  /api/host/files/{fileId}:
+    servers:
+      - url: http://127.0.0.1:{hostPort}
+        description: Host port. Loopback only, never published.
+        variables:
+          hostPort:
+            default: '8444'
+    parameters:
+      - $ref: '#/components/parameters/FileId'
+    delete:
+      tags: [Host]
+      operationId: deleteFile
+      x-client-method: HostService.deleteFile
+      summary: Delete a shared file
+      description: The only way to delete a file. Participants can't.
+      security:
+        - hostToken: []
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/host/storage:
+    servers:
+      - url: http://127.0.0.1:{hostPort}
+        description: Host port. Loopback only, never published.
+        variables:
+          hostPort:
+            default: '8444'
+    get:
+      tags: [Host]
+      operationId: getStorage
+      x-client-method: HostService.getStorage
+      summary: Storage used, in total and per room
+      security:
+        - hostToken: []
+      responses:
+        '200':
+          description: Storage use.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StorageOverview'
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+
+  /api/host/settings:
+    servers:
+      - url: http://127.0.0.1:{hostPort}
+        description: Host port. Loopback only, never published.
+        variables:
+          hostPort:
+            default: '8444'
+    get:
+      tags: [Host]
+      operationId: getSettings
+      x-client-method: HostService.getSettings
+      summary: Limits
+      security:
+        - hostToken: []
+      responses:
+        '200':
+          $ref: '#/components/responses/HostSettings'
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+    put:
+      tags: [Host]
+      operationId: updateSettings
+      x-client-method: HostService.updateSettings
+      summary: Replace the limits
+      description: Every value must be positive, and storage per room can't be more than total storage. Files already stored are kept even if they now exceed a limit.
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HostSettings'
+      responses:
+        '200':
+          $ref: '#/components/responses/HostSettings'
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+
+  /api/host/backup:
+    servers:
+      - url: http://127.0.0.1:{hostPort}
+        description: Host port. Loopback only, never published.
+        variables:
+          hostPort:
+            default: '8444'
+    get:
+      tags: [Host]
+      operationId: getBackup
+      x-client-method: HostService.getBackup
+      summary: Local backup settings
+      security:
+        - hostToken: []
+      responses:
+        '200':
+          $ref: '#/components/responses/BackupSettings'
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+    patch:
+      tags: [Host]
+      operationId: setBackupEnabled
+      x-client-method: HostService.setBackupEnabled
+      summary: Turn local backup on or off
+      security:
+        - hostToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled]
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        '200':
+          $ref: '#/components/responses/BackupSettings'
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+
+  /api/host/backup/run:
+    servers:
+      - url: http://127.0.0.1:{hostPort}
+        description: Host port. Loopback only, never published.
+        variables:
+          hostPort:
+            default: '8444'
+    post:
+      tags: [Host]
+      operationId: runBackup
+      x-client-method: HostService.runBackup
+      summary: Copy shared files to the backup folder now
+      security:
+        - hostToken: []
+      responses:
+        '200':
+          $ref: '#/components/responses/BackupSettings'
+        '401':
+          $ref: '#/components/responses/HostUnauthorized'
+        '403':
+          $ref: '#/components/responses/NotHostPc'
+
+components:
+  securitySchemes:
+    participantToken:
+      type: http
+      scheme: bearer
+      description: |
+        Returned as `sessionToken` by `POST /api/rooms/{joinToken}/join`. Valid for one
+        participant in one room, until they leave, the session times out, or the room is
+        deleted. It authorizes every session call against that room only.
+    hostToken:
+      type: http
+      scheme: bearer
+      description: |
+        Returned by `POST /api/host/login`. Host endpoints are only served on the host port,
+        which listens on 127.0.0.1 and is never published through `tailscale serve`, so the
+        dashboard and file deletion can't be reached by participants. As a second check, host
+        endpoints refuse (403) any request whose `Host` or `Origin` header isn't the host
+        port's own loopback address, so a web page open in the host's browser can't reach them
+        (DNS rebinding).
+
+  parameters:
+    JoinToken:
+      name: joinToken
+      in: path
+      required: true
+      description: The unguessable token from the room's join link (`/r/{joinToken}`).
+      schema:
+        type: string
+        minLength: 12
+        maxLength: 64
+        pattern: '^[A-Za-z0-9]+$'
+    FileId:
+      name: fileId
+      in: path
+      required: true
+      schema:
+        type: string
+
+  headers:
+    AttachmentDisposition:
+      description: Always `attachment`, with the stored file name.
+      schema:
+        type: string
+        example: attachment; filename="trip-plan.pdf"
+    NoSniff:
+      schema:
+        type: string
+        const: nosniff
+
+  responses:
+    NotFound:
+      description: The room or file doesn't exist (`not_found`). A temporary room that ended counts as not existing.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: not_found
+            message: This room does not exist or its link has expired.
+    InvalidInput:
+      description: A field is missing or out of range (`invalid_input`). The message says which, in words people can read.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: invalid_input
+            message: Enter a name so others know who you are.
+    NotInRoom:
+      description: The participant token is missing, wrong or has ended (`not_in_room`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: not_in_room
+            message: You are no longer in this room.
+    HostUnauthorized:
+      description: The host token or login code is missing, wrong or expired (`unauthorized`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotHostPc:
+      description: The `Host` or `Origin` header isn't the host port's own loopback address (`forbidden`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: Too many requests (`rate_limited`). Try again after `Retry-After` seconds.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServerUnavailable:
+      description: The meeting server is stopped or restarting (`server_unavailable`).
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServerStatus:
+      description: Server status.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ServerStatus'
+    HostSettings:
+      description: Current limits.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/HostSettings'
+    BackupSettings:
+      description: Backup settings.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BackupSettings'
+
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: Safe to show to people.
+    ErrorCode:
+      type: string
+      description: |
+        The first nine match the frontend's `ServiceErrorCode`. `unauthorized`,
+        `forbidden` and `rate_limited` don't have a frontend code yet; until they do, the
+        client shows the message.
+      enum:
+        - not_found
+        - room_full
+        - wrong_password
+        - server_unavailable
+        - not_in_room
+        - invalid_input
+        - file_too_large
+        - room_storage_full
+        - total_storage_full
+        - unauthorized
+        - forbidden
+        - rate_limited
+
+    Id:
+      type: string
+      description: Opaque identifier.
+    Timestamp:
+      type: string
+      format: date-time
+    Bytes:
+      type: integer
+      format: int64
+      minimum: 0
+    RoomType:
+      type: string
+      enum: [persistent, temporary]
+    DisplayName:
+      type: string
+      minLength: 1
+      maxLength: 60
+      description: Leading and trailing spaces are trimmed; blank after trimming is refused.
+
+    RoomPreview:
+      type: object
+      required: [roomId, name, type, participantCount, maxParticipants, passwordRequired]
+      properties:
+        roomId:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+        type:
+          $ref: '#/components/schemas/RoomType'
+        participantCount:
+          type: integer
+          minimum: 0
+        maxParticipants:
+          type: integer
+          minimum: 2
+        passwordRequired:
+          type: boolean
+
+    JoinRequest:
+      type: object
+      additionalProperties: false
+      required: [displayName, micOn, camOn]
+      properties:
+        displayName:
+          $ref: '#/components/schemas/DisplayName'
+        password:
+          type: string
+          description: Required when the room has a password; ignored otherwise.
+        micOn:
+          type: boolean
+        camOn:
+          type: boolean
+
+    JoinResponse:
+      type: object
+      required: [sessionToken, session, media]
+      properties:
+        sessionToken:
+          type: string
+          description: Bearer token for every `/api/session` call and the WebSocket.
+        session:
+          $ref: '#/components/schemas/SessionSnapshot'
+        media:
+          $ref: '#/components/schemas/MediaConfig'
+
+    MediaConfig:
+      description: |
+        How to set up the WebRTC connection to the media server. Also returned again in
+        `media-config` socket messages if it changes, e.g. when relay credentials expire.
+      type: object
+      required: [iceServers, iceTransportPolicy, maxVideoBitrateKbps]
+      properties:
+        iceServers:
+          type: array
+          description: |
+            Passed to `RTCPeerConnection` as is. Empty with Tailscale, where the SFU is reached
+            directly. Would hold STUN/TURN servers, with short-lived credentials, if the
+            connectivity provider changes.
+          items:
+            type: object
+            required: [urls]
+            properties:
+              urls:
+                oneOf:
+                  - type: string
+                  - type: array
+                    items:
+                      type: string
+              username:
+                type: string
+              credential:
+                type: string
+        iceTransportPolicy:
+          type: string
+          enum: [all, relay]
+        maxVideoBitrateKbps:
+          type: integer
+          minimum: 100
+          description: Upper limit for the participant's camera stream. Default 1500.
+          example: 1500
+
+    Participant:
+      type: object
+      required: [id, displayName, micOn, camOn, isSelf]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        displayName:
+          $ref: '#/components/schemas/DisplayName'
+        micOn:
+          type: boolean
+        camOn:
+          type: boolean
+        isSelf:
+          type: boolean
+          description: True only for the participant receiving this response or event.
+
+    ChatMessage:
+      type: object
+      required: [id, participantId, senderName, text, sentAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        participantId:
+          $ref: '#/components/schemas/Id'
+        senderName:
+          type: string
+          description: The sender's name when they sent it.
+        text:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        sentAt:
+          $ref: '#/components/schemas/Timestamp'
+
+    SharedFile:
+      type: object
+      required: [id, roomId, name, sizeBytes, uploadedBy, uploadedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        roomId:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+          maxLength: 200
+          description: Base name only, unsafe characters replaced.
+        sizeBytes:
+          $ref: '#/components/schemas/Bytes'
+        uploadedBy:
+          type: string
+          description: Uploader's display name at the time.
+        uploadedAt:
+          $ref: '#/components/schemas/Timestamp'
+
+    HostFile:
+      allOf:
+        - $ref: '#/components/schemas/SharedFile'
+        - type: object
+          required: [roomName]
+          properties:
+            roomName:
+              type: string
+              description: Kept even after the room is deleted.
+
+    ConnectionInfo:
+      type: object
+      required: [state, quality, latencyMs, packetLossPct]
+      properties:
+        state:
+          type: string
+          enum: [connected, reconnecting, disconnected]
+        quality:
+          type: string
+          enum: [good, fair, poor]
+        latencyMs:
+          type: [integer, 'null']
+          minimum: 0
+        packetLossPct:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 100
+
+    RoomStorage:
+      type: object
+      required: [usedBytes, limitBytes]
+      properties:
+        usedBytes:
+          $ref: '#/components/schemas/Bytes'
+        limitBytes:
+          $ref: '#/components/schemas/Bytes'
+
+    SessionSnapshot:
+      type: object
+      required:
+        - roomId
+        - roomName
+        - roomType
+        - hasPassword
+        - maxParticipants
+        - joinUrl
+        - selfId
+        - participants
+        - activeSpeakerId
+        - messages
+        - files
+        - storage
+        - maxFileBytes
+        - connection
+      properties:
+        roomId:
+          $ref: '#/components/schemas/Id'
+        roomName:
+          type: string
+        roomType:
+          $ref: '#/components/schemas/RoomType'
+        hasPassword:
+          type: boolean
+        maxParticipants:
+          type: integer
+          minimum: 2
+        joinUrl:
+          type: string
+          format: uri
+          description: The room's invite link.
+        selfId:
+          $ref: '#/components/schemas/Id'
+        participants:
+          type: array
+          items:
+            $ref: '#/components/schemas/Participant'
+        activeSpeakerId:
+          oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
+        messages:
+          type: array
+          description: Chat so far, oldest first.
+          items:
+            $ref: '#/components/schemas/ChatMessage'
+        files:
+          type: array
+          description: Room files, newest first.
+          items:
+            $ref: '#/components/schemas/SharedFile'
+        storage:
+          $ref: '#/components/schemas/RoomStorage'
+        maxFileBytes:
+          $ref: '#/components/schemas/Bytes'
+        connection:
+          $ref: '#/components/schemas/ConnectionInfo'
+
+    UpdateSelfRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        displayName:
+          $ref: '#/components/schemas/DisplayName'
+        micOn:
+          type: boolean
+        camOn:
+          type: boolean
+
+    SendMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 2000
+
+    ClientSocketMessage:
+      description: Client to server, over `/api/session/events`.
+      oneOf:
+        - type: object
+          required: [type, token]
+          properties:
+            type:
+              const: auth
+            token:
+              type: string
+              description: The participant token. Must be the first message.
+        - type: object
+          required: [type]
+          properties:
+            type:
+              const: ping
+        - $ref: '#/components/schemas/MediaOffer'
+        - $ref: '#/components/schemas/MediaAnswer'
+        - $ref: '#/components/schemas/MediaCandidate'
+        - $ref: '#/components/schemas/MediaPreference'
+
+    ServerSocketMessage:
+      description: Server to client, over `/api/session/events`.
+      oneOf:
+        - type: object
+          required: [type]
+          properties:
+            type:
+              enum: [ready, pong]
+        - $ref: '#/components/schemas/SessionEvent'
+        - $ref: '#/components/schemas/MediaOffer'
+        - $ref: '#/components/schemas/MediaAnswer'
+        - $ref: '#/components/schemas/MediaCandidate'
+        - $ref: '#/components/schemas/MediaTracks'
+        - $ref: '#/components/schemas/MediaConfigMessage'
+        - $ref: '#/components/schemas/MediaError'
+
+    MediaSignal:
+      description: |
+        WebRTC setup messages over `/api/session/events` (see that operation for the flow).
+        `x-client-method: none yet`: the frontend has no media connection so far.
+      oneOf:
+        - $ref: '#/components/schemas/MediaOffer'
+        - $ref: '#/components/schemas/MediaAnswer'
+        - $ref: '#/components/schemas/MediaCandidate'
+        - $ref: '#/components/schemas/MediaTracks'
+        - $ref: '#/components/schemas/MediaPreference'
+        - $ref: '#/components/schemas/MediaConfigMessage'
+        - $ref: '#/components/schemas/MediaError'
+    MediaOffer:
+      description: Either direction. An SDP offer.
+      type: object
+      required: [type, sdp]
+      properties:
+        type:
+          const: media-offer
+        sdp:
+          type: string
+          maxLength: 65536
+    MediaAnswer:
+      description: Either direction. The SDP answer to the last offer.
+      type: object
+      required: [type, sdp]
+      properties:
+        type:
+          const: media-answer
+        sdp:
+          type: string
+          maxLength: 65536
+    MediaCandidate:
+      description: Either direction. A network path; `candidate` null means no more paths.
+      type: object
+      required: [type, candidate]
+      properties:
+        type:
+          const: media-candidate
+        candidate:
+          oneOf:
+            - type: object
+              required: [candidate]
+              properties:
+                candidate:
+                  type: string
+                  maxLength: 1024
+                sdpMid:
+                  type: [string, 'null']
+                sdpMLineIndex:
+                  type: [integer, 'null']
+            - type: 'null'
+    MediaTracks:
+      description: |
+        Server to client. The full current map of incoming tracks to participants, sent
+        before any offer that changes it. Tracks not listed are no longer in use.
+      type: object
+      required: [type, tracks]
+      properties:
+        type:
+          const: media-tracks
+        tracks:
+          type: array
+          items:
+            type: object
+            required: [mid, participantId, kind]
+            properties:
+              mid:
+                type: string
+                description: The transceiver's `mid` in the SDP.
+              participantId:
+                $ref: '#/components/schemas/Id'
+              kind:
+                type: string
+                enum: [audio, video]
+    MediaPreference:
+      description: |
+        Client to server. How much video to receive from one participant. The server may
+        send less than asked if the connection can't carry it. Audio is always sent.
+      type: object
+      required: [type, participantId, video]
+      properties:
+        type:
+          const: media-preference
+        participantId:
+          $ref: '#/components/schemas/Id'
+        video:
+          type: string
+          enum: [off, low, high]
+          description: "`off` for hidden video, `low` for small tiles, `high` for focus or large tiles."
+    MediaConfigMessage:
+      description: Server to client. New media settings, e.g. renewed relay credentials.
+      type: object
+      required: [type, media]
+      properties:
+        type:
+          const: media-config
+        media:
+          $ref: '#/components/schemas/MediaConfig'
+    MediaError:
+      description: Server to client. Media setup failed; the client may retry with a new offer.
+      type: object
+      required: [type, code, message]
+      properties:
+        type:
+          const: media-error
+        code:
+          type: string
+          enum: [bad_sdp, media_server_unavailable, too_many_tracks]
+        message:
+          type: string
+
+    SessionEvent:
+      description: Something changed in the room. `isSelf` in any participant is from the receiver's point of view.
+      oneOf:
+        - $ref: '#/components/schemas/ParticipantJoinedEvent'
+        - $ref: '#/components/schemas/ParticipantLeftEvent'
+        - $ref: '#/components/schemas/ParticipantUpdatedEvent'
+        - $ref: '#/components/schemas/ActiveSpeakerEvent'
+        - $ref: '#/components/schemas/ChatMessageEvent'
+        - $ref: '#/components/schemas/FileUploadedEvent'
+        - $ref: '#/components/schemas/ConnectionEvent'
+      discriminator:
+        propertyName: type
+        mapping:
+          participant-joined: '#/components/schemas/ParticipantJoinedEvent'
+          participant-left: '#/components/schemas/ParticipantLeftEvent'
+          participant-updated: '#/components/schemas/ParticipantUpdatedEvent'
+          active-speaker: '#/components/schemas/ActiveSpeakerEvent'
+          chat-message: '#/components/schemas/ChatMessageEvent'
+          file-uploaded: '#/components/schemas/FileUploadedEvent'
+          connection: '#/components/schemas/ConnectionEvent'
+    ParticipantJoinedEvent:
+      type: object
+      required: [type, participant]
+      properties:
+        type:
+          const: participant-joined
+        participant:
+          $ref: '#/components/schemas/Participant'
+    ParticipantLeftEvent:
+      type: object
+      required: [type, participantId]
+      properties:
+        type:
+          const: participant-left
+        participantId:
+          $ref: '#/components/schemas/Id'
+    ParticipantUpdatedEvent:
+      type: object
+      required: [type, participant]
+      properties:
+        type:
+          const: participant-updated
+        participant:
+          $ref: '#/components/schemas/Participant'
+    ActiveSpeakerEvent:
+      type: object
+      required: [type, participantId]
+      properties:
+        type:
+          const: active-speaker
+        participantId:
+          oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
+    ChatMessageEvent:
+      type: object
+      required: [type, message]
+      properties:
+        type:
+          const: chat-message
+        message:
+          $ref: '#/components/schemas/ChatMessage'
+    FileUploadedEvent:
+      type: object
+      required: [type, file, storage]
+      properties:
+        type:
+          const: file-uploaded
+        file:
+          $ref: '#/components/schemas/SharedFile'
+        storage:
+          $ref: '#/components/schemas/RoomStorage'
+    ConnectionEvent:
+      type: object
+      required: [type, connection]
+      properties:
+        type:
+          const: connection
+        connection:
+          $ref: '#/components/schemas/ConnectionInfo'
+
+    ServerStatus:
+      type: object
+      required: [state, startedAt, autoRestart, crashesToday, publicAddress, dashboardUrl]
+      properties:
+        state:
+          type: string
+          enum: [running, stopped, restarting]
+        startedAt:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+          description: Null while stopped.
+        autoRestart:
+          type: boolean
+        crashesToday:
+          type: integer
+          minimum: 0
+        publicAddress:
+          type: [string, 'null']
+          description: |
+            The participant address inside the Tailscale network, e.g.
+            `https://my-pc.example-tailnet.ts.net`. Null while Tailscale isn't connected
+            or `tailscale serve` isn't set up.
+        tailscale:
+          type: object
+          description: Tailscale on the host PC. Not shown by the frontend yet.
+          required: [state, serveConfigured]
+          properties:
+            state:
+              type: string
+              enum: [connected, stopped, needs-login, not-installed]
+            serveConfigured:
+              type: boolean
+              description: Whether `tailscale serve` publishes the participant port.
+        dashboardUrl:
+          type: string
+          format: uri
+
+    RoomSummary:
+      type: object
+      required: [id, name, type, participantCount, maxParticipants, hasPassword, joinUrl, expiresAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+        type:
+          $ref: '#/components/schemas/RoomType'
+        participantCount:
+          type: integer
+          minimum: 0
+        maxParticipants:
+          type: integer
+          minimum: 2
+          maximum: 16
+        hasPassword:
+          type: boolean
+        joinUrl:
+          type: string
+          format: uri
+        expiresAt:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+          description: Temporary rooms that are empty, when they will be removed. Null otherwise.
+
+    CreateRoomRequest:
+      type: object
+      additionalProperties: false
+      required: [name, type, maxParticipants]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Trimmed; blank is refused.
+        type:
+          $ref: '#/components/schemas/RoomType'
+        maxParticipants:
+          type: integer
+          minimum: 2
+          maximum: 16
+        password:
+          type: string
+          minLength: 1
+          description: Omit for no password. Stored only as a salted hash.
+
+    StorageOverview:
+      type: object
+      required: [usedBytes, totalLimitBytes, rooms]
+      properties:
+        usedBytes:
+          $ref: '#/components/schemas/Bytes'
+        totalLimitBytes:
+          $ref: '#/components/schemas/Bytes'
+        rooms:
+          type: array
+          description: Rooms holding files, largest first.
+          items:
+            type: object
+            required: [roomId, roomName, usedBytes, limitBytes]
+            properties:
+              roomId:
+                $ref: '#/components/schemas/Id'
+              roomName:
+                type: string
+              usedBytes:
+                $ref: '#/components/schemas/Bytes'
+              limitBytes:
+                $ref: '#/components/schemas/Bytes'
+
+    HostSettings:
+      type: object
+      additionalProperties: false
+      required: [maxFileBytes, roomStorageBytes, totalStorageBytes, defaultMaxParticipants]
+      properties:
+        maxFileBytes:
+          $ref: '#/components/schemas/Bytes'
+          description: Default 50 MB (52428800).
+        roomStorageBytes:
+          $ref: '#/components/schemas/Bytes'
+          description: Must not exceed totalStorageBytes.
+        totalStorageBytes:
+          $ref: '#/components/schemas/Bytes'
+        defaultMaxParticipants:
+          type: integer
+          minimum: 2
+          maximum: 16
+          description: Default 4.
+
+    BackupSettings:
+      type: object
+      required: [enabled, folder, lastRunAt]
+      properties:
+        enabled:
+          type: boolean
+        folder:
+          type: string
+          description: Local folder or drive, e.g. D:\Backups\Meetings.
+        lastRunAt:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'

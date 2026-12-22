@@ -1,0 +1,30 @@
+# Self-hosted video meetings
+
+A small video-meeting app that runs on your own Windows PC. Friends join from a browser link
+over a private [Tailscale](https://tailscale.com) network, so it works even behind
+carrier-grade NAT, with no public server or paid service. Meetings are for 2–4 people, with
+chat and file sharing; files stay on the host PC.
+
+## Status
+
+- Design and frontend: done, running on a mock backend (`frontend/`).
+- API contract: `openapi.yaml`.
+- Backend: not started. Work is tracked in [GitHub issues](../../issues).
+
+## Where to look
+
+| Path | What it is |
+| --- | --- |
+| `_docs/specs.md` | Specification: features, connectivity, architecture, security |
+| `openapi.yaml` | The API between the browser app and the host server |
+| `frontend/` | React + TypeScript app; see `frontend/README.md` to run it |
+
+## Run the frontend
+
+```
+cd frontend
+npm install
+npm run dev
+```
+
+Then open http://localhost:5173/dashboard.
