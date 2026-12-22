@@ -9,8 +9,8 @@ chat and file sharing; files stay on the host PC.
 
 - Design and frontend: done, running on a mock backend (`frontend/`).
 - API contract: `openapi.yaml`.
-- Backend: server starts on its two ports with health checks; meeting rules shared with
-  the frontend's mock; no meeting features yet (`backend/`). Work is tracked in
+- Backend: server starts on its two ports with health checks; every error follows the
+  API contract; meeting rules shared with the frontend's mock; no meeting features yet (`backend/`). Work is tracked in
   [GitHub issues](../../issues).
 
 ## Where to look
