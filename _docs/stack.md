@@ -25,6 +25,26 @@ Decided on 2026-12-21. Change it only with the owner's agreement, and record the
   restart on change. Chosen over Node's built-in TypeScript support because that requires
   `.ts` extensions in imports, which would get in the way of sharing code with the frontend
   (#3). Approved 2026-12-22.
+- **Shared rules** (#3): the meeting rules (limits, name and chat checks, file names, quotas,
+  join tokens, temporary-room timing) live in `backend/src/shared/rules.ts`. The server
+  imports them like any other source file; the frontend's mock imports them by relative path
+  (`../../../../backend/src/shared/rules`). Why this way:
+  - The backend build, its configs and the `dist/index.js` entry stay as they are; the
+    rules are compiled into `dist/shared/` with everything else.
+  - No packages, workspaces, path aliases or build steps.
+  - One Vitest (the backend's `npm test`) runs the rules' tests.
+  - Vite's dev server serves only `frontend/` by default, so `frontend/vite.config.ts` adds
+    `backend/src/shared` (and nothing else from `backend/`) to `server.fs.allow`.
+
+  Rejected:
+  - A root `shared/` folder: the backend build would need `rootDir: ".."`, moving the entry
+    to `dist/backend/src/index.js`, and tests there can't find `vitest`.
+  - npm workspaces (`@meetings/shared`): a root `package.json` and lockfile change every
+    install, and the package would need its own build, since Node won't run `.ts` from
+    `node_modules`.
+  - A `file:../shared` package: the same `node_modules` problem, plus a link on Windows.
+  - TypeScript project references: `composite` and declaration output, which clash with the
+    frontend's `noEmit`; the most configuration of all.
 - **SQLite** for rooms and settings (`node:sqlite` or better-sqlite3): one file in the data
   folder, no database server to install. Shared files are stored as ordinary files on disk.
 - **Media server (SFU):** not chosen yet; issue #23 compares options that run on Windows

@@ -49,6 +49,13 @@ total quotas, safe file names, cleanup of empty temporary rooms, and server stop
 restart (sessions see the connection drop and recover). Its tests in
 `mock/MockBackend.test.ts` double as a specification for the real server.
 
+The rules themselves (name and chat limits, file names, quotas, room full, new-room and
+settings checks, join tokens, temporary-room timing) aren't written in the mock: it imports
+them from `backend/src/shared/rules.ts`, the same code the server uses, so the two can't
+drift. Change a rule there, not in the mock. Vite's dev server only serves files inside
+`frontend/`, so `vite.config.ts` adds that one folder to `server.fs.allow`; without it the
+browser gets an "outside of Vite serving allow list" error.
+
 **Adding the real backend:** write a class that implements `MeetingServices` over HTTP and
 a WebSocket (for `MeetingSession.subscribe`), add it to `createServices()` under a new
 `VITE_BACKEND` value, and run the same UI tests against it.
