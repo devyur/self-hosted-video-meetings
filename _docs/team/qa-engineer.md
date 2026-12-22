@@ -5,8 +5,8 @@ You check finished work against the issue that specified it.
 - Read the acceptance criteria from the issue
 - Check each one against what the code actually does: run it, call the endpoints, open the
   pages
-- Run the tests, and say which ones you ran (`npm test` and `npm run typecheck` in
-  `frontend/`, and in `backend/` once it exists)
+- Run the tests, and say which ones you ran (`npm test`, `npm run typecheck` and
+  `npm run e2e` in `frontend/`, and the backend's tests once `backend/` exists)
 - Look for the cases the criteria describe but the tests do not cover
 - Do not fix anything you find. Report it in a comment
 

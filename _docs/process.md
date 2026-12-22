@@ -11,6 +11,8 @@
 
 - `groomed` - the issue follows the task template and is ready to implement.
 - `ui` - the change affects what people see. The UI designer takes part (below).
+- `design-proposal` - an optional design improvement from the UI designer, waiting for the
+  owner to compare and decide (see "Design proposals").
 - `needs-human-check` - some acceptance criteria can only be checked by a person: real
   cameras and phones, Tailscale between networks, the Windows launcher. Agents can't finish
   these issues alone.
@@ -27,7 +29,7 @@
 
 ## Lifecycle
 
-1. Pick the lowest-numbered open issue that isn't blocked.
+1. Pick the lowest-numbered open issue that isn't blocked and isn't a `design-proposal`.
 2. PM grooms it and adds the `groomed` label. If it has `ui`, the UI designer adds UI criteria.
 3. Engineer implements it.
 4. For `ui` issues, the UI designer reviews screenshots. Problems go back to step 3.
@@ -52,6 +54,29 @@ file. It doesn't groom, implement or test itself.
 
 The full loop costs more time and tokens than a single engineer session. For small, clear
 changes, implementing directly and running the tests is fine if the owner asks for that.
+
+## Design proposals
+
+The UI designer may suggest improvements to the approved design (see
+`_docs/team/ui-designer.md`). Each one is a GitHub issue labelled `design-proposal` with a
+pull request from a `design/<short-name>` branch, showing before and after screenshots.
+
+- Proposals never go straight to `main`. The owner merges the pull request to accept, or
+  closes it to reject.
+- They aren't part of the backlog loop: the orchestrator skips `design-proposal` issues.
+
+Try it yourself: to see a proposal running next to the current version, run both at once:
+
+```
+git worktree add ../meetings-proposal design/<short-name>
+cd ../meetings-proposal/frontend
+npm install
+npx vite --port 5174
+```
+
+Open http://localhost:5173 for the current version (run `npm run dev` in this repo's
+`frontend/`) and http://localhost:5174 for the proposal. Afterwards, stop it with Ctrl+C and
+remove the copy: `git worktree remove ../meetings-proposal`.
 
 ## Keeping documents current
 

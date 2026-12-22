@@ -2,3 +2,6 @@ node_modules
 dist
 *.local
 public/speedtest.bin
+test-results/
+playwright-report/
+screenshots/

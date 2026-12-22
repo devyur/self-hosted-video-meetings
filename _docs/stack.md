@@ -5,7 +5,9 @@ Decided on 2026-12-21. Change it only with the owner's agreement, and record the
 ## Frontend (built)
 
 - React 19 with TypeScript, built with Vite.
-- Vitest, Testing Library and jsdom for tests.
+- Vitest, Testing Library and jsdom for unit and component tests.
+- Playwright (Chrome only) for browser tests and design screenshots, using Chrome's fake
+  camera and microphone. Development only; not part of the app.
 - React Router for pages.
 - No UI library: styles are plain CSS with design tokens (`_docs/design-system.md`).
 

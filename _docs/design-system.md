@@ -4,6 +4,9 @@ The look approved in the design canvas, as built in `frontend/`. Follow it for a
 so the app doesn't drift between sessions. Changes to this document need the owner's
 approval.
 
+Screenshots of the main screens at PC and phone sizes: `npm run screenshots` in
+`frontend/` (saved to `frontend/screenshots/`, not committed).
+
 Source of truth in code:
 
 - `frontend/src/styles/global.css` - tokens and every component's styles
@@ -98,3 +101,10 @@ Reuse these before making anything new.
   click outside.
 - Respect `prefers-reduced-motion`.
 - Text and controls keep enough contrast in both themes.
+
+## Rejected proposals
+
+Design proposals the owner decided against, so they aren't proposed again. One line each:
+date, idea, reason, link.
+
+- None yet.

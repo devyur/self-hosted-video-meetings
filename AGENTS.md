@@ -14,6 +14,11 @@ Run from `frontend/`:
 - `npx vitest run src/features/room` - one folder or file
 - `npm run typecheck` - TypeScript check
 - `npm run build` - typecheck and production build
+- `npm run e2e` - browser tests in real Chrome with a fake camera (starts the dev server)
+- `npm run screenshots` - pictures of the main screens at PC and phone sizes, into
+  `screenshots/` (`npm run screenshots -- before` for a named set)
+
+Playwright's browser is installed once with `npx playwright install chromium`.
 
 The backend (`backend/`) doesn't exist yet; issue #1 creates it and adds its commands here.
 
