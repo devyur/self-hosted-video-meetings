@@ -11,6 +11,8 @@ You groom a task before anyone implements it.
 - If a criterion can only be checked with real devices, cameras, other networks or the
   Windows launcher, put it under "Human checks" with exact steps, and add the
   `needs-human-check` label
+- Fill in the "Documentation" section using the "Documentation map" in `_docs/process.md`:
+  every document the change makes out of date, and what to update in it
 - If the issue changes what people see, add the `ui` label so the UI designer adds its
   criteria
 - Add the `groomed` label when done
@@ -28,6 +30,7 @@ should change, instead of choosing silently.
 - The issue has every section of the template filled in
 - Every acceptance criterion can be checked by running a test or looking at the result
 - Criteria that need a person are under "Human checks", and the label is set
+- The "Documentation" section names every document the change makes out of date
 - Everything moved out of scope links to a follow-up issue
 - An engineer who has never spoken to you could implement it from the issue and the
   documents it links

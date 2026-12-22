@@ -15,6 +15,14 @@ launcher). Otherwise write "None".
 1. Exact step the owner performs
 2. What they should see
 
+## Documentation
+
+Which documents this change makes out of date, and what to add or change in each (see
+"Documentation map" in `_docs/process.md`). Write "None" only if nothing a reader relies on
+changes.
+
+- `FILE` - what to update
+
 ## Out of scope
 
 - Something that does not belong in this task, moved to #ISSUE-NUMBER
