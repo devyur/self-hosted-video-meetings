@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Video meetings host server API
-  version: 0.3.0
+  version: 0.4.0
   summary: HTTP API between the browser app and the host PC.
   description: |
     The API the frontend's services layer (`frontend/src/services/MeetingServices.ts`) calls.
@@ -35,10 +35,35 @@ info:
 
     ## Errors
 
-    Every error response is an `Error` object. The client maps `code` to its
-    `ServiceError` codes; `message` is safe to show to people. If the server can't be
-    reached at all (stopped, restarting, no network), the client reports
-    `server_unavailable`.
+    Every error response, on both ports and for every path, is an `Error` object with
+    exactly two fields, `code` and `message`, and `Content-Type: application/json`. The
+    client maps `code` to its `ServiceError` codes; `message` is safe to show to people.
+    If the server can't be reached at all (stopped, restarting, no network), the client
+    reports `server_unavailable`.
+
+    Each code always comes with the same status: `invalid_input` 400, `not_in_room` and
+    `unauthorized` 401, `wrong_password` and `forbidden` 403, `not_found` 404,
+    `room_full` 409, `file_too_large` 413, `room_storage_full` and `total_storage_full`
+    507, `rate_limited` 429, `server_unavailable` 503 (or 500, below).
+
+    Besides the responses each operation lists:
+
+    - A path without a route, or a route with the wrong method, gives 404 `not_found`
+      (`NotFound`; the message says there is nothing at that address). On the participant
+      port, `/api/host/...` paths get exactly the same 404 as any other unknown path.
+    - A request body that isn't valid JSON (malformed, empty, or with a `__proto__` or
+      `constructor.prototype` key), isn't sent as `application/json`, isn't a JSON object
+      where one is expected, is over 1 MiB, has a field of the wrong type, or has a field
+      the schema doesn't list (`additionalProperties: false`) gives 400 `invalid_input`
+      (`InvalidInput`). Values are never converted: `"4"` is not accepted for an integer.
+      The message is one sentence naming the field by its JSON name, for example
+      `Add "displayName".` or `"foo" isn't an accepted field.`
+    - An unexpected failure on the server gives 500 with `server_unavailable`
+      (`ServerError`), so the client treats it as "try again". The message never contains
+      details of the failure. Any operation can return it, so it isn't listed on each one.
+    - `Retry-After` is a whole number of seconds, at least 1. It is always present on a 429
+      (`rate_limited`), may be present on a 503 (`server_unavailable`), and never appears on
+      any other error.
 
     ## Live updates
 
@@ -68,6 +93,13 @@ info:
     `MeetingSession.watchAudioLevels` is measured in the browser from incoming WebRTC audio,
     so it has no endpoint. `MeetingSession.reconnect` reopens the WebSocket, then calls
     `GET /api/session` to catch up.
+
+    ## Changes in 0.4.0
+
+    - Errors section: the status of each code, and what unknown paths, malformed or
+      non-JSON bodies, unknown fields, wrong types and unexpected server failures return.
+    - Added the `ServerError` response (500, `server_unavailable`).
+    - `Retry-After` is whole seconds, at least 1, and always sent with a 429.
 
     ## Changes in 0.3.0
 
@@ -1060,6 +1092,18 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    ServerError:
+      description: |
+        An unexpected failure on the server (500). The code is `server_unavailable`, so the
+        client treats it as "try again"; the message never contains details of the failure.
+        Any operation can return it.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: server_unavailable
+            message: Something went wrong on the host's server. Try again.
     ServerStatus:
       description: Server status.
       content:

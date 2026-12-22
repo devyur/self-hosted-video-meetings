@@ -25,8 +25,9 @@ Both serve plain HTTP: HTTPS comes from `tailscale serve`, so 8443 is not TLS.
 | Participant | 8443 | meeting app, rooms, session (published with `tailscale serve`) | http://127.0.0.1:8443/api/health |
 | Host | 8444 | dashboard and `/api/host` (this PC only, never published) | http://127.0.0.1:8444/api/host/health |
 
-Host endpoints don't exist on the participant port: `/api/host/...` there is a 404. Spec
-section 5 "Two network ports" explains why the split is needed.
+Host endpoints don't exist on the participant port: `/api/host/...` there is a 404, with
+the same body as any other unknown path. Spec section 5 "Two network ports" explains why the
+split is needed.
 
 On start the server prints:
 
@@ -62,6 +63,46 @@ npm run dev
 A bad value, a port already in use or a data folder that can't be created stops the start
 with a message saying what to change, and an exit code of 1. Nothing is left listening.
 
+## Errors and validation
+
+Every error either port returns is an `openapi.yaml` `Error` body, `{ "code", "message" }`,
+with the status the contract gives that code. Endpoints never build an error response by
+hand: they throw an `ApiError` (`src/errors.ts`), or `unwrap()` a shared-rule result, which
+throws one with the rule's code and message unchanged:
+
+```ts
+throw new ApiError('not_found');                                  // default message
+throw new ApiError('wrong_password', "That password doesn't match.");
+throw new ApiError('rate_limited', { retryAfterSeconds: 2.3 });   // Retry-After: 3
+const name = unwrap(checkDisplayName(body.displayName));          // 400 invalid_input if blank
+```
+
+The code-to-status table is `ERROR_STATUS` in `src/errors.ts` (400 `invalid_input`, 401
+`not_in_room`/`unauthorized`, 403 `wrong_password`/`forbidden`, 404 `not_found`, 409
+`room_full`, 413 `file_too_large`, 507 `room_storage_full`/`total_storage_full`, 429
+`rate_limited`, 503 `server_unavailable`). `rate_limited` always sends `Retry-After` (whole
+seconds, rounded up, at least 1; TypeScript requires `retryAfterSeconds`);
+`server_unavailable` sends it only when given; no other code ever does.
+
+`createApp` in `src/server.ts` installs the handler (`src/error-handler.ts`) on both ports,
+so no route can opt out. Besides thrown `ApiError`s it covers:
+
+- unknown paths and wrong methods: 404 `not_found`, "There is nothing at this address.";
+- bodies that aren't valid JSON, aren't sent as JSON, are over 1 MiB, or fail the route's
+  schema: 400 `invalid_input` with one readable sentence naming the field
+  (`src/validation.ts`), never Ajv's or Fastify's wording;
+- anything else thrown: 500 `server_unavailable`, "Something went wrong on the host's
+  server. Try again." The error and its stack go to stderr with the method and the route
+  pattern (`POST /api/rooms/:joinToken/join`), never the raw URL, which can contain a join
+  token.
+
+**Route schemas check shape, the shared rules check values.** A route's JSON schema lists
+required fields, types, enums and `additionalProperties: false`; Ajv is set to neither
+convert types (`"4"` is refused for an integer) nor drop unknown fields (they are refused).
+Lengths, ranges and trimming are checked by `src/shared/rules.ts` after validation, so the
+server and the frontend's mock give the same message for the same input: a 61-character
+display name is refused by `checkDisplayName`, not by a `maxLength` in the schema.
+
 ## Layout
 
 ```
@@ -69,7 +110,11 @@ src/
   index.ts        entry point: runs the CLI with the real process (env, console, signals)
   cli.ts          load config, start, print the start lines, handle Ctrl+C / SIGTERM
   config.ts       loadConfig: environment variables to a config (a pure function)
-  server.ts       startServer: data folder, one Fastify instance per port, stop()
+  server.ts       startServer: data folder, one Fastify instance per port, stop();
+                  createApp sets up errors and validation for both
+  errors.ts       ApiError, the code-to-status table, default messages, unwrap()
+  error-handler.ts  turns every error, unknown path and bad body into an Error response
+  validation.ts   Ajv options and the sentences for schema violations
   shared/         meeting rules (rules.ts), used by the frontend's mock now and by the
                   server's endpoints from #6 on:
                   browser-safe, imports nothing outside itself; boundary.test.ts checks

@@ -2,6 +2,8 @@ import { mkdir, stat } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { HOST_PORT_VAR, PARTICIPANT_PORT_VAR, type ServerConfig } from './config.js';
+import { defaultErrorLogger, installErrorHandling, type ErrorLogger } from './error-handler.js';
+import { AJV_OPTIONS } from './validation.js';
 
 /**
  * Both ports listen on the loopback address only. Fixed in code on purpose: `tailscale serve`
@@ -20,6 +22,8 @@ export interface RouteInfo {
 export interface AppOptions {
   /** Called for every route the app registers; tests use it to list the routes. */
   onRoute?: (route: RouteInfo) => void;
+  /** Where unexpected errors are written (default: stderr); tests capture it. */
+  logError?: ErrorLogger;
 }
 
 const healthSchema = {
@@ -36,12 +40,32 @@ const healthSchema = {
   },
 } as const;
 
+/**
+ * The setup both ports share. Errors and validation (#4) are configured here, once, so no
+ * route can opt out:
+ *
+ * - every error is an `openapi.yaml` `Error` body (`error-handler.ts`); endpoints throw
+ *   `ApiError` or `unwrap()` a shared-rule result, never build an error response by hand;
+ * - route schemas check shape only (required fields, types, no unknown fields, enums); the
+ *   shared rules check lengths, ranges and trimming after validation, so the server and the
+ *   mock give the same message for the same input. See `validation.ts`.
+ */
 function createApp(options: AppOptions): FastifyInstance {
   const app = Fastify({
     logger: false,
     // On close, drop keep-alive connections that are idle, so stopping never waits for them.
     forceCloseConnections: 'idle',
+    // Refuse request bodies with `__proto__` or `constructor.prototype` keys instead of
+    // stripping them. Fastify already refuses `__proto__` but ignores `constructor` by
+    // default; both are set here so neither depends on a default.
+    onProtoPoisoning: 'error',
+    onConstructorPoisoning: 'error',
+    ajv: { customOptions: AJV_OPTIONS },
   });
+  // Bodies are JSON only. Fastify also parses text/plain by default, which would hand a
+  // string to the route; without it, text/plain is refused with "Send the request body as JSON."
+  app.removeContentTypeParser('text/plain');
+  installErrorHandling(app, options.logError ?? defaultErrorLogger);
   const { onRoute } = options;
   if (onRoute) app.addHook('onRoute', (route) => onRoute({ method: route.method, url: route.url }));
   return app;

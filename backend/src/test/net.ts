@@ -84,3 +84,49 @@ export function request(
     req.end(method === 'POST' ? '{}' : undefined);
   });
 }
+
+export interface SendOptions {
+  method: string;
+  path: string;
+  /** Written as given. Omit to send no body. */
+  body?: string | Buffer;
+  /** The `Content-Type` header; omitted when undefined. */
+  contentType?: string;
+}
+
+export interface FullResponse extends Response {
+  headers: http.IncomingHttpHeaders;
+}
+
+/**
+ * Like `request`, with any body and content type. Resolves with the response even if the
+ * server answers before reading the whole body (as it does for a body over the size limit).
+ */
+export function send(port: number, options: SendOptions): Promise<FullResponse> {
+  return new Promise((resolve, reject) => {
+    let answered = false;
+    const req = http.request(
+      { host: '127.0.0.1', port, method: options.method, path: options.path, agent: false },
+      (res) => {
+        answered = true;
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => (body += chunk));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            contentType: res.headers['content-type'],
+            headers: res.headers,
+            body,
+          }),
+        );
+        res.on('error', reject);
+      },
+    );
+    req.on('error', (error) => {
+      if (!answered) reject(error);
+    });
+    if (options.contentType !== undefined) req.setHeader('content-type', options.contentType);
+    req.end(options.body);
+  });
+}

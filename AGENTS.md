@@ -54,8 +54,11 @@ tools in npm scripts, or Unix paths.
   endpoints will from #6 on.
   Change them there; never copy them into the mock or the server. Files in that folder
   import nothing from outside it and use no Node-only APIs (`node:` modules, `process`,
-  `Buffer`, `require`), since the browser loads them too. `backend/src/shared/boundary.test.ts`
-  enforces it.
+  `Buffer`, `require`), since the browser loads them too, and never read the clock (`now` is
+  passed in). `backend/src/shared/boundary.test.ts` enforces it.
+- Server errors are thrown as `ApiError` (`backend/src/errors.ts`) or come from the shared
+  rules (`unwrap()`), never built by hand; route schemas check shape, the shared rules check
+  values (see `backend/README.md`, "Errors and validation").
 - Don't add a dependency without asking. Libraries named in `_docs/stack.md`, or in a groomed
   issue's constraints, count as approved.
 - Never commit real IP addresses, Tailscale machine or tailnet names, or personal emails. Use

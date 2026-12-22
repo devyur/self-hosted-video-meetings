@@ -62,6 +62,8 @@ describe('health endpoints', () => {
 });
 
 describe('port separation', () => {
+  const NO_ROUTE_BODY = '{"code":"not_found","message":"There is nothing at this address."}';
+
   const hostPathsOnParticipantPort: Array<[string, string]> = [
     ['GET', '/api/host/health'],
     ['GET', '/api/host/status'],
@@ -79,12 +81,17 @@ describe('port separation', () => {
     for (const [method, rawPath] of hostPathsOnParticipantPort) {
       const response = await request(server.participant.port, method, rawPath);
       expect(response.status, `${method} ${rawPath}`).toBe(404);
+      // The same body as any other unknown path, so nothing hints that host routes exist.
+      expect(response.body, `${method} ${rawPath}`).toBe(NO_ROUTE_BODY);
     }
+    expect((await request(server.participant.port, 'GET', '/no/such/path')).body).toBe(NO_ROUTE_BODY);
   });
 
   it('the host port answers 404 to participant paths', async () => {
     const server = await start();
-    expect((await request(server.host.port, 'GET', '/api/health')).status).toBe(404);
+    const response = await request(server.host.port, 'GET', '/api/health');
+    expect(response.status).toBe(404);
+    expect(response.body).toBe(NO_ROUTE_BODY);
   });
 
   it('each port has its own Fastify instance, and the participant one has no /api/host route', async () => {
