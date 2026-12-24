@@ -47,7 +47,11 @@ export interface MeetingSession {
   /** Subscribes to server-pushed events. Returns an unsubscribe function. */
   subscribe(listener: (event: SessionEvent) => void): () => void;
   sendChat(text: string): Promise<ChatMessage>;
-  /** Changes the display name in place; nobody is notified. */
+  /**
+   * Changes the display name in place. Everyone in the room, you included, gets
+   * `participant-updated` (as for `setMedia`); no notice is shown for it. Rejects
+   * `invalid_input` or `not_in_room`.
+   */
   rename(displayName: string): Promise<void>;
   setMedia(state: { micOn: boolean; camOn: boolean }): Promise<void>;
   /** Rejects `file_too_large`, `room_storage_full` or `total_storage_full`. */
@@ -63,6 +67,11 @@ export interface MeetingSession {
   watchAudioLevels(listener: (levels: Record<string, number>) => void): () => void;
   /** Tries to restore a dropped connection. */
   reconnect(): Promise<void>;
+  /**
+   * Frees the seat. Resolves when the room is already gone or you are no longer in it (the
+   * server answers 204 for any session), and closes the session either way; leaving twice
+   * is harmless. Rejects `server_unavailable` only when the server can't be reached.
+   */
   leave(): Promise<void>;
 }
 

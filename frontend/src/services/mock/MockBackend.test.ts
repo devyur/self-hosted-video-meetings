@@ -144,6 +144,30 @@ describe('session: events between participants', () => {
     await expectCode(session.sendChat('anyone?'), 'not_in_room');
     await session.leave(); // leaving twice is harmless
   });
+
+  it('leave after the room was deleted resolves', async () => {
+    // Like DELETE /api/session, which answers 204 for any token (openapi.yaml leaveRoom).
+    const { api } = setup();
+    const session = await join(api);
+    const events: SessionEvent[] = [];
+    session.subscribe((e) => events.push(e));
+    await api.host.deleteRoom('room_friday');
+    events.length = 0;
+    await session.leave();
+    await expectCode(session.rename('Alexandra'), 'not_in_room');
+    await session.leave();
+    expect(events).toEqual([]);
+  });
+
+  it('leave while the server is stopped rejects, and works once it is back', async () => {
+    const { api } = setup();
+    const session = await join(api);
+    await api.host.stopServer();
+    await expectCode(session.leave(), 'server_unavailable');
+    await api.host.startServer();
+    await session.leave();
+    expect((await api.rooms.getPreview(FRIDAY)).participantCount).toBe(3);
+  });
 });
 
 describe('session: files', () => {

@@ -206,6 +206,16 @@ export class MockBackend {
     });
   }
 
+  /** @internal Removes the session's participant if it is still in its room. */
+  leaveCall(session: MockSession): Promise<void> {
+    return this.call(() => {
+      this.requireServer();
+      const room = this.rooms.get(session.roomId);
+      if (room?.participants.has(session.selfId)) this.removeParticipant(room, session);
+      else room?.sessions.delete(session);
+    });
+  }
+
   /** @internal */
   addMessage(room: RoomRecord, sender: ParticipantRecord, rawText: string): ChatMessage {
     const text = orThrow(checkChatText(rawText));
@@ -630,13 +640,16 @@ export class MockSession implements MeetingSession {
     if (this.connection.state !== 'connected') this.setConnection({ ...GOOD_CONNECTION });
   }
 
+  /**
+   * Like `DELETE /api/session`, which answers 204 for any token: resolves, and closes the
+   * session, also when the room was deleted or you are no longer in it. Only a stopped
+   * server rejects (`server_unavailable`), like a `fetch` that can't connect.
+   */
   async leave() {
     if (this.closed) return;
-    await this.backend.sessionCall(this, (room) => {
-      this.closed = true;
-      this.listeners.clear();
-      this.backend.removeParticipant(room, this);
-    });
+    await this.backend.leaveCall(this);
+    this.closed = true;
+    this.listeners.clear();
   }
 }
 
