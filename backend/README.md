@@ -280,13 +280,14 @@ pre-restart token changes nothing and writes nothing, since the caller is out of
 either way and the page-close `keepalive` call can't act on an error. The leave runs in
 the route's `onRequest` hook, which answers there, before Fastify reads the body: any
 `Content-Type` or body sent with it (an empty JSON body, `not json`, `text/plain`) is
-ignored, never a 400. For a token that is found, the lookup, the store write and the removal run with no `await` between them, the
-write first (as in joining): if the leaver is the last person in the room, its
-`emptySince` is set to the server's clock (`now` from the start options), then the person is
-removed and their token ends. If the write fails, the answer is 500 and the person is still
-in the room with a working token, so a retry can leave. Two leaves with the same token at
-once both get 204, and only one does anything. If the room was deleted from the store, the
-leave still removes the person (`setEmptySince` returning `false` is fine).
+ignored, never a 400. For a token that is found, the lookup, the store write and the
+removal run with no `await` between them, the write first (as in joining): if the leaver
+is the last person in the room, its `emptySince` is set to the server's clock (`now` from
+the start options), then the person is removed and their token ends. If the write fails,
+the answer is 500 and the person is still in the room with a working token, so a retry can
+leave. Two leaves with the same token at once both get 204, and only one does anything. If
+the room was deleted from the store, the leave still removes the person (`setEmptySince`
+returning `false` is fine).
 
 No events are sent to the others yet (`participant-updated`, `participant-left`), and
 sessions don't end on a timer: both come with the WebSocket (#8).
