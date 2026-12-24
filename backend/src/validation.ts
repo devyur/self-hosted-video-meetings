@@ -43,10 +43,24 @@ export interface SchemaError {
 
 export const BODY_NOT_OBJECT_MESSAGE = 'The request body must be a JSON object.';
 
-/** One sentence for the first validation error, naming the field by its JSON name. */
-export function describeSchemaError(error: SchemaError): string {
+/**
+ * One sentence for the first validation error, naming the field by its JSON name. `schema`
+ * is the schema that was checked (the route's body schema, say); it is only used to name the
+ * accepted fields when too few were sent (`minProperties`).
+ */
+export function describeSchemaError(error: SchemaError, schema?: unknown): string {
   const path = fieldPath(error.instancePath);
   const { params } = error;
+
+  if (error.keyword === 'minProperties') {
+    const names = propertyNamesAt(schema, error.instancePath).map((name) => `"${name}"`);
+    const limit = Number(params.limit);
+    if (limit === 1 && names.length > 0) {
+      return path ? `"${path}" needs at least one of ${orList(names)}.` : `Send at least one of ${orList(names)}.`;
+    }
+    const fields = `${String(params.limit)} ${limit === 1 ? 'field' : 'fields'}`;
+    return path ? `"${path}" needs at least ${fields}.` : `Send at least ${fields}.`;
+  }
 
   if (error.keyword === 'required') {
     return `Add "${join(path, String(params.missingProperty))}".`;
@@ -93,6 +107,17 @@ export function describeSchemaError(error: SchemaError): string {
       // pattern, format and anything else: no detail that would only make sense to developers.
       return `${field} isn't in the right format.`;
   }
+}
+
+/** The `properties` names of the object schema at a JSON pointer, or [] if unknown. */
+function propertyNamesAt(schema: unknown, instancePath: string): string[] {
+  let current = schema as JsonSchemaLike | undefined;
+  for (const part of instancePath.split('/').slice(1)) {
+    const key = part.replace(/~1/g, '/').replace(/~0/g, '~');
+    current = current?.properties?.[key] as JsonSchemaLike | undefined;
+  }
+  const properties = current?.properties;
+  return properties && typeof properties === 'object' ? Object.keys(properties) : [];
 }
 
 /** `/media/kind` → `media.kind`. JSON pointers escape `/` as `~1` and `~` as `~0`. */

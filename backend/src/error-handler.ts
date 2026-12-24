@@ -29,6 +29,8 @@ interface FastifyLikeError {
   code?: unknown;
   statusCode?: unknown;
   validation?: SchemaError[];
+  /** Which part of the request failed its schema: `body`, `querystring`, `params`, `headers`. */
+  validationContext?: unknown;
 }
 
 /**
@@ -116,7 +118,10 @@ function toApiError(error: unknown, request: FastifyRequest): ApiError | undefin
 
   const fastifyError = (error ?? {}) as FastifyLikeError;
   if (Array.isArray(fastifyError.validation) && fastifyError.validation.length > 0) {
-    return new ApiError('invalid_input', describeSchemaError(fastifyError.validation[0]));
+    const context = fastifyError.validationContext;
+    const schema =
+      typeof context === 'string' ? (request.routeOptions.schema as Record<string, unknown> | undefined)?.[context] : undefined;
+    return new ApiError('invalid_input', describeSchemaError(fastifyError.validation[0], schema));
   }
   if (typeof fastifyError.code === 'string' && Object.hasOwn(BODY_ERRORS, fastifyError.code)) {
     return new ApiError('invalid_input', BODY_ERRORS[fastifyError.code]);

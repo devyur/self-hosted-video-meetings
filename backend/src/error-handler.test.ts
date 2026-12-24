@@ -4,6 +4,7 @@ import { ApiError, unwrap } from './errors.js';
 import { buildHostApp, buildParticipantApp, BIND_ADDRESS, MAX_PARAM_LENGTH, type RouteInfo } from './server.js';
 import { checkDisplayName, checkRoomCapacity, checkUpload } from './shared/rules.js';
 import { parseRawResponse, rawExchange, send, type FullResponse, type SendOptions } from './test/net.js';
+import { describeSchemaError } from './validation.js';
 
 // The routes in this file exist only here: they are registered on apps from
 // buildParticipantApp() / buildHostApp() before ready(), never shipped in the server.
@@ -340,6 +341,42 @@ describe('request bodies', () => {
       expect(error, body).toEqual({ status: 400, code: 'invalid_input', message });
       expect(error.message, body).not.toMatch(/must NOT|body\/|\/\w|instancePath/);
     }
+  });
+
+  it('name the accepted fields when too few are sent (minProperties, #7)', async () => {
+    const { postJson } = await serve((app) => {
+      const flags = { micOn: { type: 'boolean' }, camOn: { type: 'boolean' } };
+      app.post(
+        '/test/some',
+        {
+          schema: {
+            body: {
+              type: 'object',
+              additionalProperties: false,
+              minProperties: 1,
+              properties: {
+                displayName: { type: 'string' },
+                media: { type: 'object', minProperties: 1, properties: flags },
+                pair: { type: 'object', minProperties: 2, properties: flags },
+              },
+            },
+          },
+        },
+        async () => ({ ok: true }),
+      );
+    });
+    const cases: Array<[string, string]> = [
+      ['{}', 'Send at least one of "displayName", "media" or "pair".'],
+      ['{"media":{}}', '"media" needs at least one of "micOn" or "camOn".'],
+      ['{"pair":{"micOn":true}}', '"pair" needs at least 2 fields.'],
+    ];
+    for (const [body, message] of cases) {
+      expect(errorOf(await postJson('/test/some', body)), body).toEqual({ status: 400, code: 'invalid_input', message });
+    }
+    // Without a schema to read the names from, the sentence still reads well.
+    expect(describeSchemaError({ keyword: 'minProperties', instancePath: '', params: { limit: 1 } })).toBe(
+      'Send at least 1 field.',
+    );
   });
 
   it('refuse a body that is not an object', async () => {
