@@ -17,3 +17,4 @@ the backend and connects it to the frontend before the next slice starts.
 | #23–#28 | Media: SFU choice, signaling, browser connection, quality, active speaker, reconnection |
 | #32 | Serve the built frontend from the server (done before #29–#31) |
 | #29–#31 | Windows launcher, setup guides, final test |
+| #33–#34 | Follow-ups from QA on #4 and #5: refuse unsafe integers in path and query values, test that store writes wait for a locked database |
