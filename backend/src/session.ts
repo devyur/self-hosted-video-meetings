@@ -16,10 +16,12 @@
  *   hook and answers there, before the body is read, so no body or `Content-Type` can turn
  *   it into a 400.
  *
- * Events to the others (`participant-updated`, `participant-left`) come with #8.
+ * Events (#8, `src/events.ts`): a successful `PATCH` sends `participant-updated` to everyone
+ * in the room, the sender included; a leave sends `participant-left` to the others.
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { ApiError, unwrap } from './errors.js';
+import type { EventHub } from './events.js';
 import type { ParticipantChanges, ParticipantRecord, ParticipantRegistry } from './participants.js';
 import { checkDisplayName } from './shared/rules.js';
 import { buildSessionSnapshot } from './snapshot.js';
@@ -28,8 +30,8 @@ import type { Store, StoredRoom } from './store/index.js';
 export interface SessionRoutesDeps {
   store: Store;
   participants: ParticipantRegistry;
-  /** The server's clock, for the room's `emptySince` when the last person leaves. Default `Date.now`. */
-  now?: () => number;
+  /** Live events (#8): `participant-updated`, and the removal path that leaving uses. */
+  events: EventHub;
 }
 
 /** `UpdateSelfRequest`, shape only: the name's length and trimming are `checkDisplayName`'s job. */
@@ -70,8 +72,7 @@ interface Caller {
 }
 
 export function registerSessionRoutes(app: FastifyInstance, deps: SessionRoutesDeps): void {
-  const { store, participants } = deps;
-  const now = deps.now ?? Date.now;
+  const { store, participants, events } = deps;
 
   /** Who is calling, or 401 `not_in_room`. Synchronous, so callers can act on it at once. */
   const caller = (request: FastifyRequest): Caller => {
@@ -118,6 +119,9 @@ export function registerSessionRoutes(app: FastifyInstance, deps: SessionRoutesD
       if (body.micOn !== undefined) changes.micOn = body.micOn;
       if (body.camOn !== undefined) changes.camOn = body.camOn;
       participants.update(sessionToken, changes);
+      // After the second check and the update, in the same step: everyone, the sender
+      // included, gets the person as they are now (also when nothing actually changed).
+      events.updated(sessionToken);
       return reply.code(204).send();
     },
   );
@@ -125,19 +129,14 @@ export function registerSessionRoutes(app: FastifyInstance, deps: SessionRoutesD
   /**
    * The leave itself. Run in the route's `onRequest` hook, which answers there, so the body
    * is never read: whatever `Content-Type` or body the call carries (an empty JSON body, a
-   * page-close `keepalive` request, `not json`), the answer is 204.
+   * page-close `keepalive` request, `not json`), the answer is 204. The removal is the hub's
+   * `endSession` (`src/events.ts`), the same path the grace period's end takes: lookup,
+   * `emptySince` if last, removal, `participant-left`, closing the leaver's socket, with no
+   * `await` between them, so two leaves (or a leave and a timeout) can't both act.
    */
   const leave = (request: FastifyRequest): void => {
     const sessionToken = sessionTokenOf(request);
-    const found = sessionToken === undefined ? undefined : participants.findBySessionToken(sessionToken);
-    // From the lookup to the removal there is no `await`, so two leaves with the same token
-    // can't both get here: the second finds nobody and changes nothing.
-    if (sessionToken === undefined || !found) return;
-    // Written before the person is removed, so if the write fails they are still in the
-    // room with a working token, and a retry can leave. `false` (the room was deleted from
-    // the store) is fine: there is nothing to mark.
-    if (participants.count(found.roomId) === 1) store.rooms.setEmptySince(found.roomId, now());
-    participants.remove(sessionToken);
+    if (sessionToken !== undefined) events.endSession(sessionToken);
   };
 
   app.delete(

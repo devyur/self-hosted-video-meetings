@@ -10,10 +10,12 @@
  *
  * The password check is async (scrypt, ~100 ms). Everything after it - looking the room up
  * again, the capacity check, the store write and adding the person - runs without an
- * `await`, so two joins racing for the last seat can't both get it.
+ * `await`, so two joins racing for the last seat can't both get it. `participant-joined`
+ * (#8) goes to the others in that same step, right after the person is added.
  */
 import type { FastifyInstance } from 'fastify';
 import { ApiError, unwrap } from './errors.js';
+import type { EventHub } from './events.js';
 import type { ParticipantRegistry } from './participants.js';
 import { checkDisplayName, checkRoomCapacity } from './shared/rules.js';
 import { buildSessionSnapshot } from './snapshot.js';
@@ -22,6 +24,8 @@ import type { Store, StoredRoom } from './store/index.js';
 export interface RoomRoutesDeps {
   store: Store;
   participants: ParticipantRegistry;
+  /** Live events (#8): `participant-joined` and the new session's grace timer. */
+  events: EventHub;
 }
 
 /**
@@ -91,7 +95,7 @@ export function mediaConfig(): MediaConfig {
   return { iceServers: [], iceTransportPolicy: 'all', maxVideoBitrateKbps: 1500 };
 }
 
-export function registerRoomRoutes(app: FastifyInstance, { store, participants }: RoomRoutesDeps): void {
+export function registerRoomRoutes(app: FastifyInstance, { store, participants, events }: RoomRoutesDeps): void {
   const roomByToken = (joinToken: string): StoredRoom => {
     const room = store.rooms.getByJoinToken(joinToken);
     if (!room) throw new ApiError('not_found');
@@ -141,6 +145,9 @@ export function registerRoomRoutes(app: FastifyInstance, { store, participants }
         micOn: body.micOn,
         camOn: body.camOn,
       });
+      // Still in the same step: the others hear of the person before any other change, and
+      // the grace timer runs until the new session's socket is ready.
+      events.joined(sessionToken);
 
       reply.code(201);
       // The body holds a bearer token: no cache may keep it.

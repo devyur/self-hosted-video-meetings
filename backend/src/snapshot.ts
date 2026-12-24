@@ -31,7 +31,12 @@ export function joinUrlFor(request: FastifyRequest, joinToken: string): string {
   return `http://127.0.0.1:${request.socket.localPort}/r/${joinToken}`;
 }
 
-function toParticipant(record: ParticipantRecord, selfId: string) {
+/**
+ * `openapi.yaml` `Participant` as `selfId` sees it: in the snapshot, and in the
+ * `participant-joined` and `participant-updated` events (`src/events.ts`), so the two can't
+ * differ.
+ */
+export function toParticipant(record: ParticipantRecord, selfId: string) {
   return {
     id: record.id,
     displayName: record.displayName,

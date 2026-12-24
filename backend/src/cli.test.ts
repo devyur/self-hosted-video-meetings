@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createShutdownHandler, runCli, type CliDeps } from './cli.js';
+import type { EventHub } from './events.js';
 import { createParticipantRegistry } from './participants.js';
 import type { RunningServer } from './server.js';
 import type { Store } from './store/index.js';
@@ -53,6 +54,7 @@ describe('runCli', () => {
       stop,
       store: {} as Store, // not used here
       participants: createParticipantRegistry(),
+      events: {} as EventHub, // not used here
     };
     const start = vi.fn(async () => server);
     const { deps, out, signals } = fakeDeps({}, start);

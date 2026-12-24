@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { HOST_PORT_VAR, PARTICIPANT_PORT_VAR, type ServerConfig } from './config.js';
 import { defaultErrorLogger, errorHandlingOptions, installErrorHandling, type ErrorLogger } from './error-handler.js';
+import { createEventHub, registerEventRoutes, type EventHub, type SocketTimings } from './events.js';
 import { createParticipantRegistry, type ParticipantRegistry } from './participants.js';
 import { registerRoomRoutes, type RoomRoutesDeps } from './rooms.js';
 import { registerSessionRoutes } from './session.js';
@@ -35,9 +36,10 @@ export interface ParticipantAppOptions extends AppOptions {
    * The store and the participant registry for the room routes (#6) and the session routes
    * (#7), and the clock for the session routes (default `Date.now`). `startServer` always
    * gives them; without them the app has only its health endpoint (tests of errors and
-   * validation build such apps).
+   * validation build such apps). `events` is the live-events hub (#8); without it the app
+   * makes its own.
    */
-  rooms?: RoomRoutesDeps & { now?: () => number };
+  rooms?: Omit<RoomRoutesDeps, 'events'> & { now?: () => number; events?: EventHub };
 }
 
 /**
@@ -110,8 +112,11 @@ export function buildParticipantApp(options: ParticipantAppOptions = {}): Fastif
     port: 'participant',
   }));
   if (options.rooms) {
-    registerRoomRoutes(app, options.rooms);
-    registerSessionRoutes(app, options.rooms);
+    const { store, participants, now } = options.rooms;
+    const events = options.rooms.events ?? createEventHub({ store, participants, now, logError: options.logError });
+    registerRoomRoutes(app, { store, participants, events });
+    registerSessionRoutes(app, { store, participants, events });
+    registerEventRoutes(app, events, options.logError);
   }
   return app;
 }
@@ -147,7 +152,16 @@ export interface RunningServer {
    * start begins with every room empty. For the session endpoints (#7) and the WebSocket (#8).
    */
   participants: ParticipantRegistry;
-  /** Closes both ports, then the database. Safe to call more than once. */
+  /**
+   * The live events on the WebSocket (#8): the removal path (`endSession`) and closing a
+   * room's sockets (`closeRoom`, for #15 and #17).
+   */
+  events: EventHub;
+  /**
+   * Closes both ports, then the database. Every socket is closed with 1001 first (and
+   * terminated if it doesn't answer), and every socket timer is cancelled. Safe to call more
+   * than once.
+   */
   stop(): Promise<void>;
 }
 
@@ -159,6 +173,11 @@ export interface StartOptions {
   now?: () => number;
   /** Where unexpected request errors are written (default: stderr); tests capture it. */
   logError?: ErrorLogger;
+  /**
+   * The socket's server-side timings and backpressure limit (#8), each defaulting to
+   * `DEFAULT_SOCKET_TIMINGS`. Tests set them to milliseconds.
+   */
+  socketTimings?: Partial<SocketTimings>;
 }
 
 /** A start failure with a message meant for the person running the server. */
@@ -190,8 +209,9 @@ export async function startServer(config: ServerConfig, options: StartOptions = 
   // Opened before listening, so no request can arrive before the data is there.
   const store = openServerStore(databaseFile(config.dataDir), options);
   const participants = createParticipantRegistry();
-  const { logError } = options;
-  const participantApp = buildParticipantApp({ logError, rooms: { store, participants, now: options.now } });
+  const { logError, now } = options;
+  const events = createEventHub({ store, participants, now, logError, timings: options.socketTimings });
+  const participantApp = buildParticipantApp({ logError, rooms: { store, participants, now, events } });
   const hostApp = buildHostApp({ logError });
   const closeBoth = () =>
     Promise.all([participantApp.close(), hostApp.close()]).then(() => undefined);
@@ -214,8 +234,10 @@ export async function startServer(config: ServerConfig, options: StartOptions = 
     dataDir: config.dataDir,
     store,
     participants,
-    // Ports first, so no request is still using the database when it closes. The database
-    // is closed even if closing a port failed.
+    events,
+    // Ports first, so no request is still using the database when it closes (the participant
+    // app's preClose stops the sockets and their timers). The database is closed even if
+    // closing a port failed.
     stop: () => (stopping ??= closeBoth().finally(() => store.close())),
   };
 }

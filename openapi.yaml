@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Video meetings host server API
-  version: 0.6.0
+  version: 0.7.0
   summary: HTTP API between the browser app and the host PC.
   description: |
     The API the frontend's services layer (`frontend/src/services/MeetingServices.ts`) calls.
@@ -106,6 +106,21 @@ info:
     `MeetingSession.watchAudioLevels` is measured in the browser from incoming WebRTC audio,
     so it has no endpoint. `MeetingSession.reconnect` reopens the WebSocket, then calls
     `GET /api/session` to catch up.
+
+    ## Changes in 0.7.0
+
+    - `sessionEvents`: the first message must be exactly `{"type":"auth","token":"<string>"}`
+      (no other fields); anything else before `ready` closes 4001. A token whose room is gone
+      closes 4004. New close codes: 1001 (server stopping), 1008 (malformed message after
+      `ready`), 1009 (message over 256 KiB) and 4009 (the same session opened a newer
+      socket; don't reconnect). A request that isn't a WebSocket upgrade gets 400
+      `invalid_input` instead of 426. After every `ready`, the first included, the client
+      calls `GET /api/session`: events between the join (or the drop) and `ready` are not
+      replayed.
+    - `leaveRoom`: a session without an authenticated socket for 30 seconds, counted from the
+      join too, ends as if the person had left (`participant-left`); the leaver's socket
+      closes 4001.
+    - `updateSelf`: `participant-updated` goes to everyone in the room, the sender included.
 
     ## Changes in 0.6.0
 
@@ -292,7 +307,8 @@ paths:
       x-client-method: MeetingSession.reconnect
       summary: Current state of the caller's room
       description: |
-        Used after reconnecting, to catch up on anything missed while the socket was closed.
+        Called after every `ready` on the socket (the first after joining included), to
+        catch up on anything that happened while the socket wasn't authenticated.
 
         Sent with `Cache-Control: no-store`: the snapshot holds the join link and who is in
         the room, so no cache may keep it.
@@ -324,8 +340,14 @@ paths:
         or `Content-Type` sent with it is ignored, never read.
 
         The client also calls this when the page closes, with `fetch(..., { keepalive: true })`.
-        If that never arrives (crash, lost network), the server ends any session whose
-        socket has been closed for longer than a short grace period.
+        If that never arrives (crash, lost network), the server ends the session after a
+        grace period of 30 seconds without an authenticated socket: from the join until the
+        first `ready`, and from each time the socket closes until a new `ready`. It ends like
+        a leave: everyone else gets `participant-left` and the token stops working. Until
+        then the person is still in the room (counted, in snapshots, holding a seat) and can
+        still update themselves or leave.
+
+        After leaving, the leaver's open socket (if any) is closed with 4001.
       security:
         - participantToken: []
       responses:
@@ -341,8 +363,10 @@ paths:
       x-client-method: MeetingSession.rename, MeetingSession.setMedia
       summary: Change your display name or mic and camera state
       description: |
-        Send only the fields that change. Everyone gets `participant-updated`. A rename shows
-        no notice to the others.
+        Send only the fields that change. Everyone in the room gets `participant-updated`,
+        the sender included (with `isSelf: true` on their copy), also when the values sent
+        are the ones already set. A refused request sends nothing. A rename shows no notice
+        to the others.
 
         Checked in this order: the token (401 `not_in_room`, before the body is read, so a
         caller without a valid token learns nothing from body errors), then the body's shape
@@ -530,9 +554,16 @@ paths:
         WebSocket, and a token in the URL would end up in logs, so the token goes in the
         first message instead.
 
-        1. Client sends `{"type":"auth","token":"<participant token>"}` within 5 seconds.
-        2. Server replies `{"type":"ready"}`, then sends `SessionEvent` messages as things happen.
-        3. Client sends `{"type":"ping"}` every 20 seconds; server answers `{"type":"pong"}`.
+        1. Client sends `{"type":"auth","token":"<participant token>"}` within 5 seconds, as
+           a text frame, with exactly these two fields. The token is matched exactly (no
+           trimming, case-sensitive). A token in the URL, a header or a cookie is never read.
+        2. Server replies `{"type":"ready"}` (and nothing before it), then sends
+           `SessionEvent` messages as things happen, to authenticated sockets in the same
+           room only. Then the client calls `GET /api/session`: this is done after every
+           `ready`, the first after joining included, since events between the join (or the
+           drop) and `ready` are not replayed.
+        3. Client sends `{"type":"ping"}` every 20 seconds; server answers `{"type":"pong"}`,
+           one per ping. Only pings count towards the 60-second timeout.
         4. Media setup (`MediaSignal` messages, both directions):
            - The client creates an `RTCPeerConnection` with `media` from the join response,
              adds its microphone and camera (if on), and sends `media-offer`. The server
@@ -549,10 +580,34 @@ paths:
            - To recover a broken connection, the client sends a new `media-offer` with an
              ICE restart.
 
+        Until #24, the server accepts and ignores `media-offer`, `media-answer`,
+        `media-candidate` and `media-preference`, and sends no media messages.
+
+        Who gets which event: `participant-joined` goes to everyone in the room except the
+        joiner; `participant-updated` to everyone, the person included; `participant-left`
+        to everyone left in the room. Each receiver gets its own copy, with `isSelf` from its
+        point of view, in the order the changes happened.
+
         Close codes:
-        - 4001: token missing, wrong or ended.
-        - 4004: the host deleted the room.
+        - 1001: the server is stopping. Treat it like a drop: reconnect.
+        - 1008: a malformed message after `ready` (not JSON, not an object, a missing or
+          unknown `type`, a binary frame, or a second `auth`).
+        - 1009: a message over 256 KiB.
+        - 4001: token missing, wrong or ended, or the first message wasn't a valid `auth`
+          (also when no message arrives within 5 seconds). Also sent to the leaver's socket
+          after `DELETE /api/session`.
+        - 4004: the room is gone (the host deleted it, or it was deleted before `auth`).
         - 4008: no ping for 60 seconds.
+        - 4009: the same session opened a newer socket (a duplicated tab, or a reconnect that
+          overtook this one). Don't reconnect: the newer socket has the session.
+
+        A client that stops reading, so that over 1 MiB waits to be sent to it, is dropped
+        without a close handshake (an abnormal close) and can reconnect.
+
+        A session whose socket stays closed (or that never opens one after joining) for 30
+        seconds ends as if the person had left; see `leaveRoom`. Reconnecting within that
+        time with the same token gets `ready`, and the others notice nothing. After it,
+        `auth` closes 4001 and the person has to join again.
 
         Media setup failures don't close the socket; the server sends `media-error`.
 
@@ -571,8 +626,15 @@ paths:
       responses:
         '101':
           description: Switched to WebSocket. Messages are `ClientSocketMessage` (client to server) and `ServerSocketMessage` (server to client).
-        '426':
-          description: The request was not a WebSocket upgrade.
+        '400':
+          description: The request was not a WebSocket upgrade (`invalid_input`, "Open this address as a WebSocket.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: invalid_input
+                message: Open this address as a WebSocket.
 
   /api/host/health:
     servers:
@@ -1500,12 +1562,13 @@ components:
       oneOf:
         - type: object
           required: [type, token]
+          additionalProperties: false
           properties:
             type:
               const: auth
             token:
               type: string
-              description: The participant token. Must be the first message.
+              description: The participant token. Must be the first message, with no other fields.
         - type: object
           required: [type]
           properties:

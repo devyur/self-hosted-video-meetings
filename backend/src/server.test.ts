@@ -12,6 +12,7 @@ import {
   type RouteInfo,
   type RunningServer,
 } from './server.js';
+import type { EventHub } from './events.js';
 import { createParticipantRegistry } from './participants.js';
 import { DATABASE_FILE_NAME, openStore, type Store } from './store/index.js';
 import { freePort, occupyPort, request, tryConnect } from './test/net.js';
@@ -129,6 +130,8 @@ describe('port separation', () => {
     // So are the session routes (#7).
     expect(participantUrls).toContain('/api/session');
     expect(participantUrls).toContain('/api/session/me');
+    // And the live events socket (#8).
+    expect(participantUrls).toContain('/api/session/events');
     for (const route of hostRoutes) {
       expect(route.url.startsWith('/api/rooms'), route.url).toBe(false);
       expect(route.url.startsWith('/api/session'), route.url).toBe(false);
@@ -412,6 +415,7 @@ describe('startupLines', () => {
       dataDir: 'C:\\Users\\Some One\\AppData\\Local\\VideoMeetings',
       store: {} as Store, // not used here
       participants: createParticipantRegistry(),
+      events: {} as EventHub, // not used here
       stop: async () => {},
     };
     expect(startupLines(server)).toEqual([
