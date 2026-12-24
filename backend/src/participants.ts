@@ -3,8 +3,8 @@
  * restart empties every room, and session tokens issued before it are no longer found.
  *
  * One registry per running server, reachable as `RunningServer.participants`. Joining (#6)
- * adds people; the session endpoints (#7) and the WebSocket (#8) look them up by their
- * session token.
+ * adds people; the session endpoints (#7) look them up by their session token, change them
+ * (`update`) and take them out (`remove`); the WebSocket (#8) will look them up too.
  *
  * Session tokens are 32 random bytes from `node:crypto`, base64url (43 characters), and
  * contain nothing derived from the room, its join token or the participant's id. They are
@@ -31,6 +31,13 @@ export interface NewParticipant {
   camOn: boolean;
 }
 
+/** The fields `update` can change. Names are already checked by `checkDisplayName`. */
+export interface ParticipantChanges {
+  displayName?: string;
+  micOn?: boolean;
+  camOn?: boolean;
+}
+
 export interface SessionLookup {
   roomId: string;
   participant: ParticipantRecord;
@@ -45,6 +52,18 @@ export interface ParticipantRegistry {
   list(roomId: string): ParticipantRecord[];
   /** The room and person a session token belongs to, or `undefined`. Exact match only. */
   findBySessionToken(sessionToken: string): SessionLookup | undefined;
+  /**
+   * Applies the fields given (others stay as they are) and returns the updated person (a
+   * copy), or `undefined` if the token isn't found. The person keeps their place in join
+   * order. Doesn't validate: names passed in are already checked.
+   */
+  update(sessionToken: string, changes: ParticipantChanges): ParticipantRecord | undefined;
+  /**
+   * Takes the person out of their room and ends their token, in one step. Returns who was
+   * removed (a copy), or `undefined` if the token isn't found. A room whose last person
+   * leaves keeps no entry.
+   */
+  remove(sessionToken: string): SessionLookup | undefined;
 }
 
 export interface ParticipantRegistryOptions {
@@ -66,6 +85,14 @@ export function createParticipantRegistry(options: ParticipantRegistryOptions = 
   const sessions = new Map<string, { roomId: string; participantId: string }>();
 
   const copy = (record: ParticipantRecord): ParticipantRecord => ({ ...record });
+
+  /** The stored (not copied) record behind a token. */
+  const lookup = (sessionToken: string) => {
+    if (typeof sessionToken !== 'string') return undefined;
+    const session = sessions.get(sessionToken);
+    const participant = session && rooms.get(session.roomId)?.get(session.participantId);
+    return session && participant ? { roomId: session.roomId, participant } : undefined;
+  };
 
   return {
     add(roomId, person) {
@@ -95,10 +122,27 @@ export function createParticipantRegistry(options: ParticipantRegistryOptions = 
       return [...(rooms.get(roomId)?.values() ?? [])].map(copy);
     },
     findBySessionToken(sessionToken) {
-      if (typeof sessionToken !== 'string') return undefined;
-      const session = sessions.get(sessionToken);
-      const participant = session && rooms.get(session.roomId)?.get(session.participantId);
-      return session && participant ? { roomId: session.roomId, participant: copy(participant) } : undefined;
+      const found = lookup(sessionToken);
+      return found && { roomId: found.roomId, participant: copy(found.participant) };
+    },
+    update(sessionToken, changes) {
+      const found = lookup(sessionToken);
+      if (!found) return undefined;
+      // Changed in place, so the Map keeps the person's place in join order.
+      const { participant } = found;
+      if (changes.displayName !== undefined) participant.displayName = changes.displayName;
+      if (changes.micOn !== undefined) participant.micOn = changes.micOn;
+      if (changes.camOn !== undefined) participant.camOn = changes.camOn;
+      return copy(participant);
+    },
+    remove(sessionToken) {
+      const found = lookup(sessionToken);
+      if (!found) return undefined;
+      const people = rooms.get(found.roomId)!;
+      people.delete(found.participant.id);
+      if (people.size === 0) rooms.delete(found.roomId);
+      sessions.delete(sessionToken);
+      return { roomId: found.roomId, participant: copy(found.participant) };
     },
   };
 }
