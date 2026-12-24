@@ -59,10 +59,14 @@ test('joins the password room, and a wrong password is refused', async ({ page }
 
   await page.getByLabel('Room password').fill(target.password ?? '');
   await page.getByLabel('Your name').fill('Playwright');
+  const joinResponse = page.waitForResponse((r) => r.url().endsWith(`${target.path.replace('/r/', '/api/rooms/')}/join`) && r.status() === 201);
   await page.getByRole('button', { name: 'Join meeting' }).click();
   await expect(page.getByRole('navigation', { name: 'Meeting controls' })).toBeVisible();
   await expect(page.getByRole('article', { name: 'Playwright (you)' })).toBeVisible();
   await expect(page.getByRole('heading', { name: target.name })).toBeVisible();
+  // The proxy keeps the dev server's Host (changeOrigin off), so the invite link is the dev server's.
+  const { session } = (await (await joinResponse).json()) as { session: { joinUrl: string } };
+  expect(session.joinUrl).toBe(`${APP}${target.path}`);
 
   await page.getByRole('button', { name: 'Leave', exact: true }).click();
 });
