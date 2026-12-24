@@ -8,6 +8,10 @@ import {
   MIN_PARTICIPANTS,
   ROOM_NAME_MAX_LENGTH,
   TEMPORARY_ROOM_GRACE_MS,
+  SESSION_GRACE_MS,
+  SOCKET_AUTH_TIMEOUT_MS,
+  SOCKET_PING_INTERVAL_MS,
+  SOCKET_PING_TIMEOUT_MS,
   TOKEN_ALPHABET,
   checkChatText,
   checkDisplayName,
@@ -35,6 +39,15 @@ describe('limits', () => {
     expect(MIN_PARTICIPANTS).toBe(2);
     expect(MAX_PARTICIPANTS).toBe(16);
     expect(TEMPORARY_ROOM_GRACE_MS).toBe(10 * 60 * 1000);
+  });
+
+  it('socket timings match openapi.yaml sessionEvents', () => {
+    expect(SOCKET_AUTH_TIMEOUT_MS).toBe(5_000);
+    expect(SOCKET_PING_INTERVAL_MS).toBe(20_000);
+    expect(SOCKET_PING_TIMEOUT_MS).toBe(60_000);
+    expect(SESSION_GRACE_MS).toBe(30_000);
+    // The client pings well inside the server's timeout, so one late ping doesn't drop it.
+    expect(SOCKET_PING_TIMEOUT_MS).toBeGreaterThanOrEqual(2 * SOCKET_PING_INTERVAL_MS);
   });
 });
 

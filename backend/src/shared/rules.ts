@@ -9,7 +9,8 @@
  * The rules: display names (up to 60 characters) and chat text (up to 2000), room capacity,
  * file names and upload quotas, new rooms (a name up to 80 characters, 2 to 16 people), host
  * settings (byte limits whole numbers above zero, room storage within total storage, default
- * room size 2 to 16), join tokens and temporary-room timing. Lengths are measured after
+ * room size 2 to 16), join tokens, temporary-room timing, and the live-events socket's
+ * timings and session grace period. Lengths are measured after
  * trimming. On the server these run after the route's schema has checked the request's shape.
  *
  * This file is loaded by Node (compiled to `dist/shared/rules.js`) and by the browser
@@ -194,6 +195,21 @@ export function randomToken(): string {
   globalThis.crypto.getRandomValues(bytes);
   return [...bytes].map((b) => TOKEN_ALPHABET[b % TOKEN_ALPHABET.length]).join('');
 }
+
+/* ---------- live events socket (`openapi.yaml` `sessionEvents`) ---------- */
+
+/** How long the server waits for the first message, `auth`, before closing with 4001. */
+export const SOCKET_AUTH_TIMEOUT_MS = 5_000;
+/** How often the client sends `ping` (client side; #10 imports it). */
+export const SOCKET_PING_INTERVAL_MS = 20_000;
+/** How long the server waits for a `ping`, counted from `ready` and from each ping, before closing with 4008. */
+export const SOCKET_PING_TIMEOUT_MS = 60_000;
+/**
+ * How long a session may go without an authenticated socket (from the join until its first
+ * `ready`, and from each time its socket closes until a new `ready`) before it ends as if
+ * the person had left.
+ */
+export const SESSION_GRACE_MS = 30_000;
 
 /* ---------- temporary rooms ---------- */
 

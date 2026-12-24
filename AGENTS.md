@@ -52,10 +52,12 @@ tools in npm scripts, or Unix paths.
   as any API change, and keep the frontend's services types in step.
 - In the frontend, only `src/services` talks to the backend. `boundary.test.ts` enforces it.
 - Meeting rules (limits, name checks, file names, quotas, join tokens, temporary-room timing,
-  default host settings) live in `backend/src/shared/rules.ts`. The frontend's mock uses
-  them now, the server's store its join tokens and default settings, joining a room
-  `checkDisplayName` and `checkRoomCapacity`, and renaming (`PATCH /api/session/me`)
-  `checkDisplayName`; the rest come with later endpoints.
+  socket timings and the session grace period, default host settings) live in
+  `backend/src/shared/rules.ts`. The frontend's mock uses them now, the server's store its
+  join tokens and default settings, joining a room `checkDisplayName` and
+  `checkRoomCapacity`, renaming (`PATCH /api/session/me`) `checkDisplayName`, and the
+  WebSocket (`src/events.ts`) the socket timings and grace period; the rest come with later
+  endpoints.
   Change them there; never copy them into the mock or the server. Files in that folder
   import nothing from outside it and use no Node-only APIs (`node:` modules, `process`,
   `Buffer`, `require`), since the browser loads them too, and never read the clock (`now` is
