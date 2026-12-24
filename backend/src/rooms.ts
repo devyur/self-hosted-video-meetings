@@ -12,10 +12,11 @@
  * again, the capacity check, the store write and adding the person - runs without an
  * `await`, so two joins racing for the last seat can't both get it.
  */
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { ApiError, unwrap } from './errors.js';
-import type { ParticipantRecord, ParticipantRegistry } from './participants.js';
+import type { ParticipantRegistry } from './participants.js';
 import { checkDisplayName, checkRoomCapacity } from './shared/rules.js';
+import { buildSessionSnapshot } from './snapshot.js';
 import type { Store, StoredRoom } from './store/index.js';
 
 export interface RoomRoutesDeps {
@@ -90,37 +91,6 @@ export function mediaConfig(): MediaConfig {
   return { iceServers: [], iceTransportPolicy: 'all', maxVideoBitrateKbps: 1500 };
 }
 
-/** A `Host` header that is only a host name or IPv4 address and an optional port. */
-const PLAIN_HOST = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(?::[0-9]{1,5})?$/;
-
-/**
- * The room's invite link, `<scheme>://<host>/r/<joinToken>`, for now built from the address
- * the participant used (interim, #6): the request's `Host` header, with `https` when
- * `X-Forwarded-Proto` is `https` (as `tailscale serve` sends) and `http` otherwise. A `Host`
- * that isn't a plain `host[:port]` is not copied into the link; the participant port's own
- * `http://127.0.0.1:<port>` is used instead. #21 replaces this function with one that uses
- * the PC's Tailscale address.
- */
-export function joinUrlFor(request: FastifyRequest, joinToken: string): string {
-  const host = request.headers.host;
-  if (typeof host === 'string' && PLAIN_HOST.test(host)) {
-    const forwarded = request.headers['x-forwarded-proto'];
-    const scheme = typeof forwarded === 'string' && forwarded.trim().toLowerCase() === 'https' ? 'https' : 'http';
-    return `${scheme}://${host}/r/${joinToken}`;
-  }
-  return `http://127.0.0.1:${request.socket.localPort}/r/${joinToken}`;
-}
-
-function toParticipant(record: ParticipantRecord, selfId: string) {
-  return {
-    id: record.id,
-    displayName: record.displayName,
-    micOn: record.micOn,
-    camOn: record.camOn,
-    isSelf: record.id === selfId,
-  };
-}
-
 export function registerRoomRoutes(app: FastifyInstance, { store, participants }: RoomRoutesDeps): void {
   const roomByToken = (joinToken: string): StoredRoom => {
     const room = store.rooms.getByJoinToken(joinToken);
@@ -177,22 +147,7 @@ export function registerRoomRoutes(app: FastifyInstance, { store, participants }
       reply.header('cache-control', 'no-store');
       return {
         sessionToken,
-        session: {
-          roomId: room.id,
-          roomName: room.name,
-          roomType: room.type,
-          hasPassword: room.hasPassword,
-          maxParticipants: room.maxParticipants,
-          joinUrl: joinUrlFor(request, room.joinToken),
-          selfId: participant.id,
-          participants: participants.list(room.id).map((record) => toParticipant(record, participant.id)),
-          activeSpeakerId: null,
-          messages: [],
-          files: [],
-          storage: { usedBytes: 0, limitBytes: settings.roomStorageBytes },
-          maxFileBytes: settings.maxFileBytes,
-          connection: { state: 'connected', quality: 'good', latencyMs: null, packetLossPct: null },
-        },
+        session: buildSessionSnapshot({ room, selfId: participant.id, participants, settings, request }),
         media: mediaConfig(),
       };
     },
