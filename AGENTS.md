@@ -53,8 +53,8 @@ tools in npm scripts, or Unix paths.
 - In the frontend, only `src/services` talks to the backend. `boundary.test.ts` enforces it.
 - Meeting rules (limits, name checks, file names, quotas, join tokens, temporary-room timing,
   default host settings) live in `backend/src/shared/rules.ts`. The frontend's mock uses
-  them now, the server's store its join tokens and default settings; the server's endpoints
-  will use the rest from #6 on.
+  them now, the server's store its join tokens and default settings, and joining a room
+  `checkDisplayName` and `checkRoomCapacity`; the rest come with later endpoints.
   Change them there; never copy them into the mock or the server. Files in that folder
   import nothing from outside it and use no Node-only APIs (`node:` modules, `process`,
   `Buffer`, `require`), since the browser loads them too, and never read the clock (`now` is

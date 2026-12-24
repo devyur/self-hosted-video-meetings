@@ -1,9 +1,10 @@
 # Video meetings: backend
 
 The server that runs on the host's Windows PC: Node.js, TypeScript and Fastify. So far it
-starts one process with two HTTP servers, each with a health endpoint, and keeps rooms and
-host settings in a SQLite file (see "Data folder"); the endpoints for rooms, sessions, the
-host API and the WebSocket come in later issues.
+starts one process with two HTTP servers, each with a health endpoint, keeps rooms and
+host settings in a SQLite file (see "Data folder"), and serves room preview and joining on
+the participant port (see "Rooms: preview and joining"); sessions, the host API and the
+WebSocket come in later issues.
 
 ```sh
 npm install
@@ -108,6 +109,14 @@ the store; the tables' CHECK constraints are only a safety net and throw plain e
 Passwords are never trimmed but are Unicode-normalised (NFC), and are never logged or
 returned.
 
+Each stored hash carries its scrypt parameters (`scrypt$N$r$p$salt$hash`); new hashes use
+N = 2^15, r = 8, p = 1. `verifyPassword` (`src/store/passwords.ts`) accepts stored parameters
+only up to N = 2^16, r = 8, p = 2 (`MAX_N`, `MAX_R`, `MAX_P`), so a damaged row can't make a
+join's password check run for minutes: anything above is a wrong password, without deriving
+a key. If the hash parameters (`SCRYPT_N`, `SCRYPT_R`, `SCRYPT_P`) are ever raised, raise the
+caps with them, or rooms stored with the new parameters stop accepting their passwords; a
+test checks the caps are at least the current parameters.
+
 ## Errors and validation
 
 Every error either port returns is an `openapi.yaml` `Error` body, `{ "code", "message" }`,
@@ -135,8 +144,10 @@ seconds, rounded up, at least 1; TypeScript requires `retryAfterSeconds`);
 so no route can opt out. Besides thrown `ApiError`s it covers:
 
 - unknown paths and wrong methods: 404 `not_found`, "There is nothing at this address.";
-  also paths with a bad percent-encoding (`/%zz`) and path parameters over 100 characters,
-  which Fastify reports through its `frameworkErrors` option. The URL is never echoed;
+  also paths with a bad percent-encoding (`/%zz`) and path parameters over 1024 characters
+  (`MAX_PARAM_LENGTH` in `src/server.ts`; Fastify's default of 100 would treat a long join
+  token differently from a short one), which Fastify reports through its `frameworkErrors`
+  option. The URL is never echoed;
 - requests Node's HTTP parser refuses (a garbage request line, `Content-Length: abc`,
   `Content-Length` together with `Transfer-Encoding`, headers over 16 KiB): 400
   `invalid_input` written straight to the socket by Fastify's `clientErrorHandler`, then
@@ -164,6 +175,66 @@ and refused by the schema. Lengths, ranges and trimming are checked by `src/shar
 server and the frontend's mock give the same message for the same input: a 61-character
 display name is refused by `checkDisplayName`, not by a `maxLength` in the schema.
 
+## Rooms: preview and joining
+
+Two endpoints on the participant port (#6), as `openapi.yaml` (`getRoomPreview`, `joinRoom`)
+and the frontend mock's `join()` describe them. Neither exists on the host port. The code is
+in `src/rooms.ts`.
+
+- `GET /api/rooms/{joinToken}`: the pre-join screen's `RoomPreview` (`roomId`, `name`,
+  `type`, `participantCount`, `maxParticipants`, `passwordRequired`). It shows how many
+  people are in the room, never who.
+- `POST /api/rooms/{joinToken}/join`: 201 with `{ sessionToken, session, media }`, sent with
+  `Cache-Control: no-store` because it holds a bearer token. `session` is the meeting
+  screen's `SessionSnapshot`; chat, files and storage use are empty until #11 and #12.
+  `media` comes from `mediaConfig()` (no ICE servers with Tailscale), which #24 replaces.
+
+Join tokens are matched exactly and case-sensitively. The path parameter's schema is plain
+text, so a token of the wrong shape (`nope`, `abc-def`, 101 characters) gets the same 404
+`not_found` as an unknown one, never a 400: a guess learns nothing about what tokens look
+like.
+
+Joining checks, in this order, and answers with the first that fails:
+
+1. the body's shape, 400 `invalid_input` (the route schema; Fastify runs it before the
+   handler, so it comes first even for an unknown token);
+2. the room exists, 404 `not_found`;
+3. the display name, 400 `invalid_input` (`checkDisplayName`: trimmed, 1 to 60 characters);
+4. the password, 403 `wrong_password` (missing, empty or wrong; not trimmed, NFC). A room
+   without a password ignores any password sent and computes no hash;
+5. capacity, 409 `room_full` (`checkRoomCapacity`).
+
+The password comes before capacity so that someone without it can't learn whether the room
+is full. The order lives in the endpoint, not in the shared rules, as it does in the mock.
+The password check (scrypt, about 100 ms) is the only `await`. After it the room is looked up
+again (if it was deleted meanwhile, 404), then the capacity check, clearing the room's
+`emptySince` in the store and adding the person happen in one synchronous step, so two
+joins racing for the last seat can't both get it. A failed join changes nothing; if the
+store write fails, the answer is 500 and nobody is added.
+
+`session.joinUrl` is, for now, built from the address the participant used: the request's
+`Host` header, with `https` when `X-Forwarded-Proto` is `https` (as `tailscale serve`
+sends) and `http` otherwise. A `Host` that isn't a plain `host[:port]` isn't copied into the
+link; the port's own `http://127.0.0.1:<port>` is used instead. It is one function,
+`joinUrlFor` in `src/rooms.ts`, which #21 replaces with the PC's Tailscale address.
+
+**Participants are kept in memory only** (`src/participants.ts`), never in `meetings.db`. A
+restart empties every room (rooms themselves stay), and session tokens issued before it
+stop working. The registry is `RunningServer.participants`, for the session endpoints (#7)
+and the WebSocket (#8):
+
+```ts
+const { participant, sessionToken } = server.participants.add(roomId, { displayName, micOn, camOn });
+server.participants.count(roomId);                    // people in the room now
+server.participants.list(roomId);                     // in join order (copies)
+server.participants.findBySessionToken(token);        // { roomId, participant } or undefined
+```
+
+Participant ids are `crypto.randomUUID()`. Session tokens are 32 random bytes from
+`node:crypto`, base64url (43 characters), new for every join and unrelated to the room, its
+join token or the participant's id. They are returned only in the join response and are
+never logged, nor are passwords.
+
 ## Layout
 
 ```
@@ -173,6 +244,9 @@ src/
   config.ts       loadConfig: environment variables to a config (a pure function)
   server.ts       startServer: data folder, store, one Fastify instance per port, stop();
                   createApp sets up errors and validation for both
+  rooms.ts        GET /api/rooms/{joinToken} and POST .../join (participant port), joinUrlFor,
+                  mediaConfig
+  participants.ts the in-memory participant registry and session tokens
   errors.ts       ApiError, the code-to-status table, default messages, unwrap()
   error-handler.ts  turns every error, unknown path and bad body into an Error response
   validation.ts   Ajv options, the sentences for schema violations, query/param conversion
@@ -181,7 +255,8 @@ src/
                   migrations.ts (the schema), rooms.ts, settings.ts, passwords.ts (scrypt);
                   boundary.test.ts checks nothing outside it imports node:sqlite
   shared/         meeting rules (rules.ts), used by the frontend's mock, by store/ (join
-                  tokens, default settings) and by the server's endpoints from #6 on:
+                  tokens, default settings) and by the server's endpoints (joining
+                  uses checkDisplayName and checkRoomCapacity):
                   browser-safe, imports nothing outside itself; boundary.test.ts checks
                   that. Its tests run with this folder's npm test
   *.test.ts       tests next to the code they test
@@ -194,7 +269,12 @@ vitest.config.ts      test settings
 Tests start the server with port 0 (any free port), so they never collide with a running
 copy on 8443 and 8444. Each test uses its own temp data folder, and closes every database it
 opened before the folder is removed (Windows refuses to delete an open file); the store
-tests do it in an `afterEach`, and the CLI tests wait for their child processes to exit. The test that sends SIGINT and SIGTERM to a child process is skipped
+tests do it in an `afterEach`, the server and room tests stop every server they started in
+an `afterEach` (so also when a test fails), and the CLI tests wait for their child
+processes to exit. This matters beyond a clean temp folder: on Node 24 for Windows,
+`fs.rmSync` on a folder still in use can crash the Vitest worker (0xC0000409, seen with a
+CJK folder name) instead of failing the test. New tests use ASCII temp folder names; the
+store tests already cover non-ASCII paths. The test that sends SIGINT and SIGTERM to a child process is skipped
 on Windows, where Node can't send a catchable signal to a child; the shutdown handler itself
 is tested on every platform. `build.test.ts` compiles the server with `tsconfig.build.json`
 into `node_modules/.cache/build-test/` (git-ignored; `dist/` is left alone) and runs it with
