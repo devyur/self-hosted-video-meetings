@@ -21,6 +21,15 @@ Decided on 2026-12-21. Change it only with the owner's agreement, and record the
     Node.js installation.
   - The owner can read and review it.
 - **Fastify** for HTTP, with a WebSocket plugin or `ws`.
+- **`@fastify/websocket`** (which uses `ws`) for the live-events socket,
+  `/api/session/events` (#8), registered on the participant app only. Chosen over bare
+  `ws` because the upgrade goes through Fastify's routing and hooks: the host port and
+  unknown paths get no socket (the usual 404 instead), the stopping and `Host` checks apply
+  to upgrades too, and the plugin's `preClose` closes the sockets with the app. `ws` is
+  used through it, not imported by the server (the tests use its client to pause reading);
+  `@types/ws` is a dev dependency for the types. No compression (`permessage-deflate` is
+  off), and messages are limited to 256 KiB (`maxPayload`). Approved by this file's
+  "WebSocket plugin or `ws`"; recorded 2026-12-24.
 - **tsx** (development only) runs the TypeScript source directly for `npm run dev`, with
   restart on change. Chosen over Node's built-in TypeScript support because that requires
   `.ts` extensions in imports, which would get in the way of sharing code with the frontend
