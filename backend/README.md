@@ -10,6 +10,7 @@ issues.
 ```sh
 npm install
 npm run dev        # starts the server from src/index.ts, restarting it on changes (Ctrl+C stops it)
+npm run dev:seeded # dev only: a server with sample rooms in a temp folder (see "Seeded dev server")
 npm test           # unit tests (Vitest, Node environment, src/**/*.test.ts)
 npm run typecheck  # tsc --noEmit over source and test files
 npm run build      # compiles src/ to dist/
@@ -397,6 +398,37 @@ await startServer(config, {
 });
 ```
 
+## Seeded dev server
+
+`npm run dev:seeded` (`scripts/dev-seeded.ts`, run with `tsx`) is for trying the frontend
+against the real server (`VITE_BACKEND=http`, see `frontend/README.md`) and for the
+frontend's integration and browser tests. It is dev only: `npm run build` compiles `src/`
+only, so it is not in `dist/`, and nothing in `src/` knows about it.
+
+- It starts the server on `MEETINGS_PARTICIPANT_PORT` / `MEETINGS_HOST_PORT` (defaults 8443
+  and 8444; `0` means any free port, which tests use) with a new temp data folder,
+  never the real one. `MEETINGS_DATA_DIR` is ignored.
+- There is no host API yet (#17), so it creates sample rooms itself, through
+  `store.rooms.create` and the shared `checkNewRoom`: "Family Sunday" (password `sunday`),
+  "Open room" (no password), "Board game night" (temporary) and "Quick call" (2 people).
+- It raises the session grace period to 10 minutes (`socketTimings.graceMs`), and says so:
+  until the frontend opens the events socket (#10), a session would otherwise end 30 s after
+  joining. `npm run dev` and `npm start` keep 30 s.
+- It prints the participant URL and each room's `/r/<token>` path and password, then one
+  JSON line (`"kind":"seeded-dev-server"`, with the ports, the data folder and the rooms) for
+  tests. Tokens are new on every start.
+- Ctrl+C stops the server, closes the database and deletes the temp folder.
+
+Options go after `--`: `--sets pc,phone` creates the rooms once per name (names end in
+` (pc)`, ` (phone)`; the browser tests use one set per Playwright project), and
+`--stdin-stop` also stops it when stdin closes, which is how tests stop it cleanly on
+Windows. For example, on free ports in PowerShell:
+
+```powershell
+$env:MEETINGS_PARTICIPANT_PORT = '0'; $env:MEETINGS_HOST_PORT = '0'
+npm run dev:seeded -- --sets pc,phone
+```
+
 ## Layout
 
 ```
@@ -431,7 +463,9 @@ src/
                   that. Its tests run with this folder's npm test
   *.test.ts       tests next to the code they test
   test/           helpers shared by the tests (not built)
-tsconfig.json         TypeScript settings, used by typecheck and the editor
+scripts/
+  dev-seeded.ts   npm run dev:seeded: dev-only server with sample rooms (not built)
+tsconfig.json         TypeScript settings, used by typecheck and the editor (src/ and scripts/)
 tsconfig.build.json   build settings: only src/, without tests, into dist/
 vitest.config.ts      test settings
 ```

@@ -9,12 +9,16 @@ does. Work is tracked in GitHub issues (`gh issue list`).
 Run from `frontend/`:
 
 - `npm install` - install dependencies
-- `npm run dev` - dev server on http://localhost:5173 (mock backend)
+- `npm run dev` - dev server on http://localhost:5173, with the mock backend unless
+  `VITE_BACKEND=http` (then rooms and sessions go through its `/api` proxy to the real server
+  on `MEETINGS_PARTICIPANT_PORT`, default 8443; see `frontend/README.md`)
 - `npm test` - the whole frontend suite (Vitest)
 - `npx vitest run src/features/room` - one folder or file
 - `npm run typecheck` - TypeScript check
 - `npm run build` - typecheck and production build
-- `npm run e2e` - browser tests in real Chrome with a fake camera (starts the dev server)
+- `npm run e2e` - browser tests in real Chrome with a fake camera (starts the dev server,
+  and for the real-server spec the backend's seeded dev server plus two `VITE_BACKEND=http`
+  dev servers, on ports 18443-18445 and 5183-5184)
 - `npm run screenshots` - pictures of the main screens at PC and phone sizes, into
   `screenshots/` (`npm run screenshots -- before` for a named set)
 
@@ -24,6 +28,9 @@ Run from `backend/`:
 
 - `npm install` - install dependencies
 - `npm run dev` - start the server from `src/index.ts`, restarting it on changes (Ctrl+C stops it)
+- `npm run dev:seeded` - dev only: a server with sample rooms in a new temp data folder
+  (deleted on stop) and a 10-minute session grace period; prints the room links and one JSON
+  line for tests. Ports from the variables below, `0` allowed (see `backend/README.md`)
 - `npm test` - the whole backend suite (Vitest, Node environment)
 - `npm run typecheck` - TypeScript check
 - `npm run build` - compile `src/` to `dist/`

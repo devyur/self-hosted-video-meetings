@@ -14,8 +14,13 @@ chat and file sharing; files stay on the host PC.
   SQLite; the participant port answers room preview and join, the session endpoints
   (read the room's state, rename and mic/camera, leave), and sends live room events over
   the WebSocket (who joins, changes and leaves; a dropped session ends after 30 seconds).
-  The host API and the frontend's connection to the server are still to come (`backend/`). Work is tracked in
-  [GitHub issues](../../issues).
+  The host API is still to come (`backend/`).
+- Frontend and server together: with `VITE_BACKEND=http` the frontend previews, joins,
+  renames, turns mic and camera on and off, and leaves through the real server (try it with
+  the backend's `npm run dev:seeded`; see `frontend/README.md`). Live events, chat, files and
+  the dashboard still use the mock or are to come.
+
+Work is tracked in [GitHub issues](../../issues).
 
 ## Where to look
 
