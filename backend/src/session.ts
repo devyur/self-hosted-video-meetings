@@ -12,7 +12,9 @@
  *   `PATCH` checks the token in an `onRequest` hook, before the body is read, so a caller
  *   without a token gets 401 whatever they send, never a 400 about the body.
  * - `DELETE` always answers 204: whoever sends it is out of the room afterwards either way,
- *   and the page-close `keepalive` call can't act on an error.
+ *   and the page-close `keepalive` call can't act on an error. It leaves in an `onRequest`
+ *   hook and answers there, before the body is read, so no body or `Content-Type` can turn
+ *   it into a 400.
  *
  * Events to the others (`participant-updated`, `participant-left`) come with #8.
  */
@@ -120,18 +122,33 @@ export function registerSessionRoutes(app: FastifyInstance, deps: SessionRoutesD
     },
   );
 
-  app.delete('/api/session', async (request, reply) => {
+  /**
+   * The leave itself. Run in the route's `onRequest` hook, which answers there, so the body
+   * is never read: whatever `Content-Type` or body the call carries (an empty JSON body, a
+   * page-close `keepalive` request, `not json`), the answer is 204.
+   */
+  const leave = (request: FastifyRequest): void => {
     const sessionToken = sessionTokenOf(request);
     const found = sessionToken === undefined ? undefined : participants.findBySessionToken(sessionToken);
     // From the lookup to the removal there is no `await`, so two leaves with the same token
     // can't both get here: the second finds nobody and changes nothing.
-    if (sessionToken !== undefined && found) {
-      // Written before the person is removed, so if the write fails they are still in the
-      // room with a working token, and a retry can leave. `false` (the room was deleted from
-      // the store) is fine: there is nothing to mark.
-      if (participants.count(found.roomId) === 1) store.rooms.setEmptySince(found.roomId, now());
-      participants.remove(sessionToken);
-    }
-    return reply.code(204).send();
-  });
+    if (sessionToken === undefined || !found) return;
+    // Written before the person is removed, so if the write fails they are still in the
+    // room with a working token, and a retry can leave. `false` (the room was deleted from
+    // the store) is fine: there is nothing to mark.
+    if (participants.count(found.roomId) === 1) store.rooms.setEmptySince(found.roomId, now());
+    participants.remove(sessionToken);
+  };
+
+  app.delete(
+    '/api/session',
+    {
+      onRequest: async (request, reply) => {
+        leave(request);
+        return reply.code(204).send();
+      },
+    },
+    // Never reached: the hook has answered. Kept so the route exists and still answers 204.
+    async (_request, reply) => reply.code(204).send(),
+  );
 }

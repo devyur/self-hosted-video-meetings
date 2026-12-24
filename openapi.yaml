@@ -113,7 +113,7 @@ info:
     - `updateSelf`: the token is checked before the body, so a request without a valid token
       gets 401 `not_in_room` even if its body is malformed or not JSON (never 400).
     - `leaveRoom`: answers 204 for a missing, malformed, unknown or ended token too, and
-      never 401.
+      never 401. Any body or `Content-Type` sent with it is ignored (never a 400).
 
     ## Changes in 0.5.0
 
@@ -320,7 +320,8 @@ paths:
 
         It answers 204 for any token, never 401: a missing, malformed, unknown or ended token
         (one that has left, or from before a server restart) gets 204 and changes nothing,
-        since the caller is out of the room either way.
+        since the caller is out of the room either way. The request needs no body; any body
+        or `Content-Type` sent with it is ignored, never read.
 
         The client also calls this when the page closes, with `fetch(..., { keepalive: true })`.
         If that never arrives (crash, lost network), the server ends any session whose

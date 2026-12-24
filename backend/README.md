@@ -277,8 +277,10 @@ order, `isSelf` only on the caller) and the host settings now (`storage.limitByt
 
 **Leaving always answers 204**, never 401: a missing, malformed, unknown, ended or
 pre-restart token changes nothing and writes nothing, since the caller is out of the room
-either way and the page-close `keepalive` call can't act on an error. For a token that is
-found, the lookup, the store write and the removal run with no `await` between them, the
+either way and the page-close `keepalive` call can't act on an error. The leave runs in
+the route's `onRequest` hook, which answers there, before Fastify reads the body: any
+`Content-Type` or body sent with it (an empty JSON body, `not json`, `text/plain`) is
+ignored, never a 400. For a token that is found, the lookup, the store write and the removal run with no `await` between them, the
 write first (as in joining): if the leaver is the last person in the room, its
 `emptySince` is set to the server's clock (`now` from the start options), then the person is
 removed and their token ends. If the write fails, the answer is 500 and the person is still

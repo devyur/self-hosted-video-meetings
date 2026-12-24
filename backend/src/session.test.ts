@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_ERROR_MESSAGES, NO_ROUTE_MESSAGE } from './errors.js';
 import { startServer, type RunningServer, type StartOptions } from './server.js';
 import type { CreateRoomInput, StoredRoom } from './store/index.js';
-import { send, type FullResponse } from './test/net.js';
+import { parseRawResponse, rawExchange, send, type FullResponse } from './test/net.js';
 
 // ASCII temp folder names only, and every server is stopped (closing its database) before
 // the folder is removed: see the tests paragraph in backend/README.md.
@@ -495,6 +495,62 @@ describe('DELETE /api/session', () => {
     expect(await preview()).toBe(1);
     // Sam's token still works.
     expect((await snapshotOf(server, sam.sessionToken)).participants.map((p) => p.displayName)).toEqual(['Sam']);
+  });
+
+  it('answers 204 and leaves whatever Content-Type or body the request carries (the body is never read)', async () => {
+    const server = await start();
+    const room = await createRoom(server);
+    const port = server.participant.port;
+    await join(server, room, 'Stays');
+    const cases: Array<[string, string[], string]> = [
+      ['JSON content type, no body', ['Content-Type: application/json'], ''],
+      ['JSON content type, Content-Length: 0', ['Content-Type: application/json', 'Content-Length: 0'], ''],
+      ['text/plain, Content-Length: 0', ['Content-Type: text/plain', 'Content-Length: 0'], ''],
+      ['JSON content type, body not json', ['Content-Type: application/json', 'Content-Length: 8'], 'not json'],
+      ['JSON content type, a JSON body', ['Content-Type: application/json', 'Content-Length: 2'], '{}'],
+      ['a non-UTF-8 charset', ['Content-Type: application/json; charset=utf-16', 'Content-Length: 2'], '{}'],
+      ['an unknown content type', ['Content-Type: application/x-whatever', 'Content-Length: 3'], 'abc'],
+      ['chunked, not json', ['Content-Type: application/json', 'Transfer-Encoding: chunked'], '3\r\nabc\r\n0\r\n\r\n'],
+    ];
+    for (const [label, headers, body] of cases) {
+      const person = await join(server, room, 'Leaver');
+      const request = [
+        'DELETE /api/session HTTP/1.1',
+        'Host: 127.0.0.1',
+        'Connection: close',
+        `Authorization: Bearer ${person.sessionToken}`,
+        ...headers,
+      ].join('\r\n');
+      const response = parseRawResponse(await rawExchange(port, `${request}\r\n\r\n${body}`));
+      expect(response.status, label).toBe(204);
+      expect(response.body, label).toBe('');
+      expect(server.participants.findBySessionToken(person.sessionToken), label).toBeUndefined();
+      expect(server.participants.count(room.id), label).toBe(1);
+    }
+
+    // fetch, as the frontend (and its page-close keepalive call) would send it.
+    for (const body of [undefined, '{}', 'not json']) {
+      const person = await join(server, room, 'Leaver');
+      const response = await fetch(`http://127.0.0.1:${port}/api/session`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${person.sessionToken}`, 'content-type': 'application/json' },
+        body,
+        keepalive: true,
+      });
+      expect(response.status, String(body)).toBe(204);
+      expect(await response.text()).toBe('');
+      expect(server.participants.findBySessionToken(person.sessionToken), String(body)).toBeUndefined();
+    }
+    expect(server.participants.count(room.id)).toBe(1);
+
+    // A bad body with no or a wrong token is a 204 too, and changes nothing.
+    const response = await fetch(`http://127.0.0.1:${port}/api/session`, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: 'not json',
+    });
+    expect(response.status).toBe(204);
+    expect(server.participants.count(room.id)).toBe(1);
   });
 
   it('frees the seat: a full room takes a new join, and the leaver joining again gets a new token and id', async () => {
