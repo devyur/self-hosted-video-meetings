@@ -3,6 +3,8 @@ import type { AddressInfo } from 'node:net';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { HOST_PORT_VAR, PARTICIPANT_PORT_VAR, type ServerConfig } from './config.js';
 import { defaultErrorLogger, errorHandlingOptions, installErrorHandling, type ErrorLogger } from './error-handler.js';
+import { createParticipantRegistry, type ParticipantRegistry } from './participants.js';
+import { registerRoomRoutes, type RoomRoutesDeps } from './rooms.js';
 import { databaseFile, openStore, StoreOpenError, type Store } from './store/index.js';
 import { AJV_OPTIONS, installValidation } from './validation.js';
 
@@ -26,6 +28,23 @@ export interface AppOptions {
   /** Where unexpected errors are written (default: stderr); tests capture it. */
   logError?: ErrorLogger;
 }
+
+export interface ParticipantAppOptions extends AppOptions {
+  /**
+   * The store and the participant registry for the room routes (#6). `startServer` always
+   * gives them; without them the app has only its health endpoint (tests of errors and
+   * validation build such apps).
+   */
+  rooms?: RoomRoutesDeps;
+}
+
+/**
+ * The longest path parameter the router accepts (Fastify's default is 100). Longer ones get
+ * the unknown-path 404. Raised so that a long join token still reaches the room routes and
+ * gets the same 404 as any other token that isn't a room (#6); request headers, the URL
+ * included, are limited to 16 KiB anyway.
+ */
+export const MAX_PARAM_LENGTH = 1024;
 
 const healthSchema = {
   response: {
@@ -63,6 +82,7 @@ function createApp(options: AppOptions): FastifyInstance {
     onProtoPoisoning: 'error',
     onConstructorPoisoning: 'error',
     ajv: { customOptions: AJV_OPTIONS },
+    routerOptions: { maxParamLength: MAX_PARAM_LENGTH },
     // Bad URLs, unparseable requests and requests while stopping get Error bodies too.
     ...errorHandlingOptions(logError),
   });
@@ -81,12 +101,13 @@ function createApp(options: AppOptions): FastifyInstance {
  * by `tailscale serve`, so it must never get a `/api/host` route. Separate Fastify instances
  * per port mean a route can't end up on both by accident.
  */
-export function buildParticipantApp(options: AppOptions = {}): FastifyInstance {
+export function buildParticipantApp(options: ParticipantAppOptions = {}): FastifyInstance {
   const app = createApp(options);
   app.get('/api/health', { schema: healthSchema }, async () => ({
     status: 'ok',
     port: 'participant',
   }));
+  if (options.rooms) registerRoomRoutes(app, options.rooms);
   return app;
 }
 
@@ -116,6 +137,11 @@ export interface RunningServer {
    * #18 to use. Open while the server runs; `stop()` closes it.
    */
   store: Store;
+  /**
+   * Who is in each room right now, with their session tokens (#6). In memory only: a new
+   * start begins with every room empty. For the session endpoints (#7) and the WebSocket (#8).
+   */
+  participants: ParticipantRegistry;
   /** Closes both ports, then the database. Safe to call more than once. */
   stop(): Promise<void>;
 }
@@ -123,6 +149,8 @@ export interface RunningServer {
 export interface StartOptions {
   /** The store's clock, milliseconds since the epoch. Default `Date.now`. */
   now?: () => number;
+  /** Where unexpected request errors are written (default: stderr); tests capture it. */
+  logError?: ErrorLogger;
 }
 
 /** A start failure with a message meant for the person running the server. */
@@ -151,13 +179,15 @@ export async function startServer(config: ServerConfig, options: StartOptions = 
   }
   await ensureDataDir(config.dataDir);
 
-  const participantApp = buildParticipantApp();
-  const hostApp = buildHostApp();
+  // Opened before listening, so no request can arrive before the data is there.
+  const store = openServerStore(databaseFile(config.dataDir), options);
+  const participants = createParticipantRegistry();
+  const { logError } = options;
+  const participantApp = buildParticipantApp({ logError, rooms: { store, participants } });
+  const hostApp = buildHostApp({ logError });
   const closeBoth = () =>
     Promise.all([participantApp.close(), hostApp.close()]).then(() => undefined);
 
-  // Opened before listening, so no request can arrive before the data is there.
-  const store = openServerStore(databaseFile(config.dataDir), options);
   let participant: BoundAddress;
   let host: BoundAddress;
   try {
@@ -175,6 +205,7 @@ export async function startServer(config: ServerConfig, options: StartOptions = 
     host,
     dataDir: config.dataDir,
     store,
+    participants,
     // Ports first, so no request is still using the database when it closes. The database
     // is closed even if closing a port failed.
     stop: () => (stopping ??= closeBoth().finally(() => store.close())),

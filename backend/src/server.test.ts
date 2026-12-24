@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import {
   buildHostApp,
   buildParticipantApp,
@@ -12,6 +12,7 @@ import {
   type RouteInfo,
   type RunningServer,
 } from './server.js';
+import { createParticipantRegistry } from './participants.js';
 import { DATABASE_FILE_NAME, openStore, type Store } from './store/index.js';
 import { freePort, occupyPort, request, tryConnect } from './test/net.js';
 
@@ -93,17 +94,41 @@ describe('port separation', () => {
     const response = await request(server.host.port, 'GET', '/api/health');
     expect(response.status).toBe(404);
     expect(response.body).toBe(NO_ROUTE_BODY);
+    // Neither room endpoint (#6) exists there, even for a real room's token.
+    const room = await server.store.rooms.create({ name: 'Book club', type: 'persistent', maxParticipants: 4, password: null });
+    for (const [method, rawPath] of [
+      ['GET', `/api/rooms/${room.joinToken}`],
+      ['POST', `/api/rooms/${room.joinToken}/join`],
+    ]) {
+      const onHost = await request(server.host.port, method, rawPath);
+      expect(onHost.status, rawPath).toBe(404);
+      expect(onHost.body, rawPath).toBe(NO_ROUTE_BODY);
+    }
   });
 
   it('each port has its own Fastify instance, and the participant one has no /api/host route', async () => {
     const participantRoutes: RouteInfo[] = [];
     const hostRoutes: RouteInfo[] = [];
-    const participantApp = buildParticipantApp({ onRoute: (route) => participantRoutes.push(route) });
+    const dir = dataDir();
+    await mkdir(dir, { recursive: true });
+    const store = openStore({ file: path.join(dir, DATABASE_FILE_NAME) });
+    onTestFinished(() => store.close()); // also when the test fails, before the folder is removed
+    const participantApp = buildParticipantApp({
+      onRoute: (route) => participantRoutes.push(route),
+      rooms: { store, participants: createParticipantRegistry() },
+    });
     const hostApp = buildHostApp({ onRoute: (route) => hostRoutes.push(route) });
     await Promise.all([participantApp.ready(), hostApp.ready()]);
 
     expect(participantApp).not.toBe(hostApp);
-    expect(participantRoutes.map((route) => route.url)).toContain('/api/health');
+    const participantUrls = participantRoutes.map((route) => route.url);
+    expect(participantUrls).toContain('/api/health');
+    // The room routes (#6) are on the participant port, and only there.
+    expect(participantUrls).toContain('/api/rooms/:joinToken');
+    expect(participantUrls).toContain('/api/rooms/:joinToken/join');
+    for (const route of hostRoutes) {
+      expect(route.url.startsWith('/api/rooms'), route.url).toBe(false);
+    }
     expect(hostRoutes.map((route) => route.url)).toContain('/api/host/health');
     for (const route of participantRoutes) {
       expect(route.url.toLowerCase().startsWith('/api/host'), route.url).toBe(false);
@@ -382,6 +407,7 @@ describe('startupLines', () => {
       host: { address: '127.0.0.1', family: 'IPv4', port: 8444, url: 'http://127.0.0.1:8444' },
       dataDir: 'C:\\Users\\Some One\\AppData\\Local\\VideoMeetings',
       store: {} as Store, // not used here
+      participants: createParticipantRegistry(),
       stop: async () => {},
     };
     expect(startupLines(server)).toEqual([

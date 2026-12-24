@@ -92,6 +92,8 @@ export interface SendOptions {
   body?: string | Buffer;
   /** The `Content-Type` header; omitted when undefined. */
   contentType?: string;
+  /** Other headers, sent as given (`host` replaces the one Node would send). */
+  headers?: Record<string, string>;
 }
 
 export interface FullResponse extends Response {
@@ -127,6 +129,7 @@ export function send(port: number, options: SendOptions): Promise<FullResponse> 
       if (!answered) reject(error);
     });
     if (options.contentType !== undefined) req.setHeader('content-type', options.contentType);
+    for (const [name, value] of Object.entries(options.headers ?? {})) req.setHeader(name, value);
     req.end(options.body);
   });
 }

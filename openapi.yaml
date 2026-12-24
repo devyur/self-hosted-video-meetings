@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Video meetings host server API
-  version: 0.4.0
+  version: 0.5.0
   summary: HTTP API between the browser app and the host PC.
   description: |
     The API the frontend's services layer (`frontend/src/services/MeetingServices.ts`) calls.
@@ -53,7 +53,7 @@ info:
     - A path without a route, or a route with the wrong method, gives 404 `not_found`
       (`NotFound`; the message says there is nothing at that address). On the participant
       port, `/api/host/...` paths get exactly the same 404 as any other unknown path. So
-      does a path with an invalid percent-encoding (`/%zz`) or a path parameter over 100
+      does a path with an invalid percent-encoding (`/%zz`) or a path parameter over 1024
       characters; the response never repeats the URL.
     - A request the HTTP parser can't read (a garbage request line, an invalid
       `Content-Length`, both `Content-Length` and `Transfer-Encoding`, headers over 16 KiB),
@@ -106,6 +106,14 @@ info:
     `MeetingSession.watchAudioLevels` is measured in the browser from incoming WebRTC audio,
     so it has no endpoint. `MeetingSession.reconnect` reopens the WebSocket, then calls
     `GET /api/session` to catch up.
+
+    ## Changes in 0.5.0
+
+    - `JoinToken`: a token that doesn't match the pattern or length (`nope`, `abc-def`, a
+      101-character token) gets the same 404 `not_found` as an unknown one, never 400.
+    - Path parameters may be up to 1024 characters before a path counts as unknown (was 100),
+      so a long join token gets the room 404 too.
+    - `joinRoom`: the response is sent with `Cache-Control: no-store`.
 
     ## Changes in 0.4.0
 
@@ -222,6 +230,12 @@ paths:
         only on the participant port.
 
         `media` says how to connect audio and video; see the Media section above.
+
+        The checks run in this order, and the first that fails gives the response: the body's
+        shape (400), the room exists (404), the display name (400), the password (403), then
+        capacity (409). The password comes before capacity, so someone without it doesn't
+        learn whether the room is full. The response is sent with `Cache-Control: no-store`,
+        since it holds a bearer token.
       security: []
       requestBody:
         required: true
@@ -1020,7 +1034,12 @@ components:
       name: joinToken
       in: path
       required: true
-      description: The unguessable token from the room's join link (`/r/{joinToken}`).
+      description: |
+        The unguessable token from the room's join link (`/r/{joinToken}`). The schema
+        describes what tokens look like; the server doesn't check it. A token that doesn't
+        match it (too short, too long, other characters) gets the same 404 `not_found` as an
+        unknown token, never 400, so a guess learns nothing about the format. Tokens are
+        case-sensitive.
       schema:
         type: string
         minLength: 12

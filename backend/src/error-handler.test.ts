@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApiError, unwrap } from './errors.js';
-import { buildHostApp, buildParticipantApp, BIND_ADDRESS, type RouteInfo } from './server.js';
+import { buildHostApp, buildParticipantApp, BIND_ADDRESS, MAX_PARAM_LENGTH, type RouteInfo } from './server.js';
 import { checkDisplayName, checkRoomCapacity, checkUpload } from './shared/rules.js';
 import { parseRawResponse, rawExchange, send, type FullResponse, type SendOptions } from './test/net.js';
 
@@ -428,9 +428,10 @@ describe('URLs Fastify cannot decode or match', () => {
 
   it('a path parameter over the length limit is the unknown-path 404', async () => {
     const { call } = await serve((app) => {
-      app.get('/api/rooms/:joinToken', async () => ({ found: true }));
+      app.get('/test/item/:id', async () => ({ found: true }));
     });
-    const response = await call('GET', `/api/rooms/${'a'.repeat(101)}`);
+    expect((await call('GET', `/test/item/${'a'.repeat(MAX_PARAM_LENGTH)}`)).status).toBe(200);
+    const response = await call('GET', `/test/item/${'a'.repeat(MAX_PARAM_LENGTH + 1)}`);
     expect(response.status).toBe(404);
     expect(response.body).toBe(NO_ROUTE_BODY);
   });

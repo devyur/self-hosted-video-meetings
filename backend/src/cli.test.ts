@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createShutdownHandler, runCli, type CliDeps } from './cli.js';
+import { createParticipantRegistry } from './participants.js';
 import type { RunningServer } from './server.js';
 import type { Store } from './store/index.js';
 import { freePort, occupyPort, request, tryConnect } from './test/net.js';
@@ -51,6 +52,7 @@ describe('runCli', () => {
       dataDir: '/home/someone/.local/share/video-meetings',
       stop,
       store: {} as Store, // not used here
+      participants: createParticipantRegistry(),
     };
     const start = vi.fn(async () => server);
     const { deps, out, signals } = fakeDeps({}, start);
