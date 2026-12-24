@@ -1,5 +1,19 @@
+import { randomBytes, scryptSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { hashPassword, KEY_BYTES, SALT_BYTES, verifyPassword } from './passwords.js';
+import {
+  hashPassword,
+  KEY_BYTES,
+  MAX_N,
+  MAX_P,
+  MAX_R,
+  SALT_BYTES,
+  SCRYPT_N,
+  SCRYPT_P,
+  SCRYPT_R,
+  verifyPassword,
+} from './passwords.js';
+
+const MIB = 1024 * 1024;
 
 describe('hashPassword', () => {
   it('stores scrypt with N = 2^15, r = 8, p = 1, a 16-byte salt and a 32-byte key in one string', async () => {
@@ -86,5 +100,60 @@ describe('verifyPassword', () => {
     const stored = ['scrypt', 2 ** 14, 8, 1, salt.toString('base64'), key.toString('base64')].join('$');
     expect(await verifyPassword('pw', stored)).toBe(true);
     expect(await verifyPassword('wrong', stored)).toBe(false);
+  });
+});
+
+describe('stored parameters (#6)', () => {
+  it('derives the hash with exactly the parameters it writes: scrypt(NFC(pw), salt, 32, N = 2^15, r = 8, p = 1)', async () => {
+    const password = 'cafe\u0301 friday';
+    const [, n, r, p, salt, key] = (await hashPassword(password)).split('$');
+    expect([n, r, p]).toEqual(['32768', '8', '1']);
+    const expected = scryptSync(password.normalize('NFC'), Buffer.from(salt, 'base64'), 32, {
+      N: 2 ** 15,
+      r: 8,
+      p: 1,
+      maxmem: 64 * MIB,
+    });
+    expect(key).toBe(expected.toString('base64'));
+  });
+
+  it('uses the parameters in the string: an N = 2^14 hash verifies, and not once its N says 2^15', async () => {
+    const salt = randomBytes(16);
+    const key = scryptSync('pw', salt, 32, { N: 2 ** 14, r: 8, p: 1 });
+    const stored = ['scrypt', 2 ** 14, 8, 1, salt.toString('base64'), key.toString('base64')].join('$');
+    expect(await verifyPassword('pw', stored)).toBe(true);
+    const relabelled = ['scrypt', 2 ** 15, 8, 1, salt.toString('base64'), key.toString('base64')].join('$');
+    expect(await verifyPassword('pw', relabelled)).toBe(false);
+  });
+
+  it('caps the parameters it reads at N = 2^16, r = 8, p = 2, at least what hashPassword writes', () => {
+    expect({ MAX_N, MAX_R, MAX_P }).toEqual({ MAX_N: 2 ** 16, MAX_R: 8, MAX_P: 2 });
+    expect(MAX_N).toBeGreaterThanOrEqual(SCRYPT_N);
+    expect(MAX_R).toBeGreaterThanOrEqual(SCRYPT_R);
+    expect(MAX_P).toBeGreaterThanOrEqual(SCRYPT_P);
+  });
+
+  it('accepts a string at the caps', async () => {
+    const salt = randomBytes(16);
+    const key = scryptSync('pw', salt, 32, { N: MAX_N, r: MAX_R, p: MAX_P, maxmem: 256 * MIB });
+    const stored = ['scrypt', MAX_N, MAX_R, MAX_P, salt.toString('base64'), key.toString('base64')].join('$');
+    expect(await verifyPassword('pw', stored)).toBe(true);
+  }, 20_000);
+
+  it('is false within 100 ms, without deriving a key, for parameters over the caps', async () => {
+    const [, , , , salt, key] = (await hashPassword('pw')).split('$');
+    const costly: Array<[number, number, number]> = [
+      [2 ** 17, 8, 1],
+      [2 ** 15, 16, 1],
+      [2 ** 15, 8, 4],
+      [2 ** 17, 16, 4],
+      [2 ** 20, 32, 16], // the old caps
+    ];
+    for (const [n, r, p] of costly) {
+      const stored = ['scrypt', n, r, p, salt, key].join('$');
+      const started = performance.now();
+      expect(await verifyPassword('pw', stored), stored).toBe(false);
+      expect(performance.now() - started, stored).toBeLessThan(100);
+    }
   });
 });

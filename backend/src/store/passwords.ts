@@ -19,10 +19,19 @@ export const SALT_BYTES = 16;
 export const KEY_BYTES = 32;
 /** scrypt needs 128 * N * r bytes (32 MiB here), and Node's default limit is exactly 32 MiB, which refuses it. */
 const MIN_MAXMEM = 64 * 1024 * 1024;
-/** Upper bounds for parameters read from a stored string, so a damaged row can't make a check run for minutes. */
-const MAX_N = 2 ** 20;
-const MAX_R = 32;
-const MAX_P = 16;
+/**
+ * Upper bounds for parameters read from a stored string, just above what `hashPassword`
+ * writes, so a damaged or tampered row can't make a join's password check run for minutes
+ * or take gigabytes of memory (#6; at N = 2^20, r = 32, p = 16 one check took over 6 minutes
+ * and about 4 GB). A string over any cap is `false` without deriving a key.
+ *
+ * Raise these together with `SCRYPT_N`, `SCRYPT_R` and `SCRYPT_P`, or every room stored with
+ * the new parameters stops accepting its password. `passwords.test.ts` checks they are at
+ * least the current parameters.
+ */
+export const MAX_N = 2 ** 16;
+export const MAX_R = 8;
+export const MAX_P = 2;
 
 const PREFIX = 'scrypt';
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
