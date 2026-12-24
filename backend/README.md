@@ -2,9 +2,9 @@
 
 The server that runs on the host's Windows PC: Node.js, TypeScript and Fastify. So far it
 starts one process with two HTTP servers, each with a health endpoint, keeps rooms and
-host settings in a SQLite file (see "Data folder"), and serves room preview and joining on
-the participant port (see "Rooms: preview and joining"); sessions, the host API and the
-WebSocket come in later issues.
+host settings in a SQLite file (see "Data folder"), and serves room preview and joining
+(see "Rooms: preview and joining") and the session endpoints (see "Sessions") on the
+participant port; the host API and the WebSocket come in later issues.
 
 ```sh
 npm install
@@ -216,24 +216,78 @@ store write fails, the answer is 500 and nobody is added.
 `Host` header, with `https` when `X-Forwarded-Proto` is `https` (as `tailscale serve`
 sends) and `http` otherwise. A `Host` that isn't a plain `host[:port]` isn't copied into the
 link; the port's own `http://127.0.0.1:<port>` is used instead. It is one function,
-`joinUrlFor` in `src/rooms.ts`, which #21 replaces with the PC's Tailscale address.
+`joinUrlFor` in `src/snapshot.ts`, which #21 replaces with the PC's Tailscale address.
 
 **Participants are kept in memory only** (`src/participants.ts`), never in `meetings.db`. A
 restart empties every room (rooms themselves stay), and session tokens issued before it
-stop working. The registry is `RunningServer.participants`, for the session endpoints (#7)
-and the WebSocket (#8):
+stop working. The registry is `RunningServer.participants`, used by joining, the session
+endpoints (#7) and, later, the WebSocket (#8):
 
 ```ts
 const { participant, sessionToken } = server.participants.add(roomId, { displayName, micOn, camOn });
 server.participants.count(roomId);                    // people in the room now
 server.participants.list(roomId);                     // in join order (copies)
 server.participants.findBySessionToken(token);        // { roomId, participant } or undefined
+server.participants.update(token, { micOn: false });  // only the fields given; the copy, or undefined
+server.participants.remove(token);                    // out of the room, token ended; { roomId, participant } or undefined
 ```
+
+Records come back as copies, so changes go through `update` and `remove`. `update` doesn't
+validate (names are checked by `checkDisplayName` first) and keeps the person's place in
+join order; `remove` ends the token in the same step, and a room whose last person left
+keeps no entry (`count` 0, `list` `[]`).
 
 Participant ids are `crypto.randomUUID()`. Session tokens are 32 random bytes from
 `node:crypto`, base64url (43 characters), new for every join and unrelated to the room, its
 join token or the participant's id. They are returned only in the join response and are
 never logged, nor are passwords.
+
+## Sessions
+
+Three endpoints on the participant port (#7), as `openapi.yaml` (`getSession`, `updateSelf`,
+`leaveRoom`) and the frontend mock's `MeetingSession` describe them. None exists on the host
+port. The code is in `src/session.ts`.
+
+- `GET /api/session`: 200 with the caller's `SessionSnapshot`, sent with
+  `Cache-Control: no-store` (it holds the join link and who is in the room).
+- `PATCH /api/session/me`: any non-empty subset of `displayName`, `micOn`, `camOn`; 204 with
+  no body. Only the fields sent change.
+- `DELETE /api/session`: leave; 204 with no body.
+
+The session token from the join response is read from `Authorization: Bearer <token>` only:
+the scheme in any case, the token exact and case-sensitive (`findBySessionToken`), nothing
+after it. A token in the query string is ignored. `GET` and `PATCH` answer 401
+`not_in_room` ("You are no longer in this room.") when there is no header, an empty one,
+`Bearer` without a token, another scheme, extra words, an unknown or altered token, one that
+has left, one from before a restart, or when the token's room has been deleted from the
+store (even while the registry still lists the person). The token is never sent back or
+logged; an unexpected error logs only the method and route pattern, as everywhere.
+
+`PATCH` checks, in this order: the token (in the route's `onRequest` hook, before Fastify
+reads the body, so without a valid token the answer is 401 even for `not json`), the body's
+shape (400 `invalid_input`; `{}` gets 'Send at least one of "displayName", "micOn" or
+"camOn".'), then the name with `checkDisplayName` (trimmed, 1 to 60 characters). A refused
+request changes nothing, also when a bad name comes with a valid `micOn`. Renaming to
+someone else's name, or to one's own, is fine.
+
+The snapshot is built by `buildSessionSnapshot` (`src/snapshot.ts`), the same function the
+join response uses, from the room as it is in the store now, the people in it now (join
+order, `isSelf` only on the caller) and the host settings now (`storage.limitBytes`,
+`maxFileBytes`). Chat, files and storage use stay empty until #11 and #12.
+
+**Leaving always answers 204**, never 401: a missing, malformed, unknown, ended or
+pre-restart token changes nothing and writes nothing, since the caller is out of the room
+either way and the page-close `keepalive` call can't act on an error. For a token that is
+found, the lookup, the store write and the removal run with no `await` between them, the
+write first (as in joining): if the leaver is the last person in the room, its
+`emptySince` is set to the server's clock (`now` from the start options), then the person is
+removed and their token ends. If the write fails, the answer is 500 and the person is still
+in the room with a working token, so a retry can leave. Two leaves with the same token at
+once both get 204, and only one does anything. If the room was deleted from the store, the
+leave still removes the person (`setEmptySince` returning `false` is fine).
+
+No events are sent to the others yet (`participant-updated`, `participant-left`), and
+sessions don't end on a timer: both come with the WebSocket (#8).
 
 ## Layout
 
@@ -244,8 +298,11 @@ src/
   config.ts       loadConfig: environment variables to a config (a pure function)
   server.ts       startServer: data folder, store, one Fastify instance per port, stop();
                   createApp sets up errors and validation for both
-  rooms.ts        GET /api/rooms/{joinToken} and POST .../join (participant port), joinUrlFor,
-                  mediaConfig
+  rooms.ts        GET /api/rooms/{joinToken} and POST .../join (participant port), mediaConfig
+  session.ts      GET /api/session, PATCH /api/session/me, DELETE /api/session (participant
+                  port), reading the session token
+  snapshot.ts     buildSessionSnapshot (the SessionSnapshot for join and GET /api/session),
+                  joinUrlFor
   participants.ts the in-memory participant registry and session tokens
   errors.ts       ApiError, the code-to-status table, default messages, unwrap()
   error-handler.ts  turns every error, unknown path and bad body into an Error response
@@ -256,7 +313,8 @@ src/
                   boundary.test.ts checks nothing outside it imports node:sqlite
   shared/         meeting rules (rules.ts), used by the frontend's mock, by store/ (join
                   tokens, default settings) and by the server's endpoints (joining
-                  uses checkDisplayName and checkRoomCapacity):
+                  uses checkDisplayName and checkRoomCapacity, renaming
+                  checkDisplayName):
                   browser-safe, imports nothing outside itself; boundary.test.ts checks
                   that. Its tests run with this folder's npm test
   *.test.ts       tests next to the code they test
@@ -269,7 +327,7 @@ vitest.config.ts      test settings
 Tests start the server with port 0 (any free port), so they never collide with a running
 copy on 8443 and 8444. Each test uses its own temp data folder, and closes every database it
 opened before the folder is removed (Windows refuses to delete an open file); the store
-tests do it in an `afterEach`, the server and room tests stop every server they started in
+tests do it in an `afterEach`, the server, room and session tests stop every server they started in
 an `afterEach` (so also when a test fails), and the CLI tests wait for their child
 processes to exit. This matters beyond a clean temp folder: on Node 24 for Windows,
 `fs.rmSync` on a folder still in use can crash the Vitest worker (0xC0000409, seen with a
