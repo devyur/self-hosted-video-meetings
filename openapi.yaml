@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Video meetings host server API
-  version: 0.5.0
+  version: 0.6.0
   summary: HTTP API between the browser app and the host PC.
   description: |
     The API the frontend's services layer (`frontend/src/services/MeetingServices.ts`) calls.
@@ -106,6 +106,14 @@ info:
     `MeetingSession.watchAudioLevels` is measured in the browser from incoming WebRTC audio,
     so it has no endpoint. `MeetingSession.reconnect` reopens the WebSocket, then calls
     `GET /api/session` to catch up.
+
+    ## Changes in 0.6.0
+
+    - `getSession`: the response is sent with `Cache-Control: no-store`.
+    - `updateSelf`: the token is checked before the body, so a request without a valid token
+      gets 401 `not_in_room` even if its body is malformed or not JSON (never 400).
+    - `leaveRoom`: answers 204 for a missing, malformed, unknown or ended token too, and
+      never 401.
 
     ## Changes in 0.5.0
 
@@ -283,7 +291,11 @@ paths:
       operationId: getSession
       x-client-method: MeetingSession.reconnect
       summary: Current state of the caller's room
-      description: Used after reconnecting, to catch up on anything missed while the socket was closed.
+      description: |
+        Used after reconnecting, to catch up on anything missed while the socket was closed.
+
+        Sent with `Cache-Control: no-store`: the snapshot holds the join link and who is in
+        the room, so no cache may keep it.
       security:
         - participantToken: []
       responses:
@@ -306,6 +318,10 @@ paths:
         Frees the seat and ends the token. Everyone else gets `participant-left`. Calling it
         again succeeds without doing anything.
 
+        It answers 204 for any token, never 401: a missing, malformed, unknown or ended token
+        (one that has left, or from before a server restart) gets 204 and changes nothing,
+        since the caller is out of the room either way.
+
         The client also calls this when the page closes, with `fetch(..., { keepalive: true })`.
         If that never arrives (crash, lost network), the server ends any session whose
         socket has been closed for longer than a short grace period.
@@ -326,6 +342,11 @@ paths:
       description: |
         Send only the fields that change. Everyone gets `participant-updated`. A rename shows
         no notice to the others.
+
+        Checked in this order: the token (401 `not_in_room`, before the body is read, so a
+        caller without a valid token learns nothing from body errors), then the body's shape
+        (400 `invalid_input`), then the display name (400, the same rule as joining: trimmed,
+        1 to 60 characters). A refused request changes nothing.
       security:
         - participantToken: []
       requestBody:

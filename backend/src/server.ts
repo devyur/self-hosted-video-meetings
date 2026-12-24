@@ -5,6 +5,7 @@ import { HOST_PORT_VAR, PARTICIPANT_PORT_VAR, type ServerConfig } from './config
 import { defaultErrorLogger, errorHandlingOptions, installErrorHandling, type ErrorLogger } from './error-handler.js';
 import { createParticipantRegistry, type ParticipantRegistry } from './participants.js';
 import { registerRoomRoutes, type RoomRoutesDeps } from './rooms.js';
+import { registerSessionRoutes } from './session.js';
 import { databaseFile, openStore, StoreOpenError, type Store } from './store/index.js';
 import { AJV_OPTIONS, installValidation } from './validation.js';
 
@@ -31,11 +32,12 @@ export interface AppOptions {
 
 export interface ParticipantAppOptions extends AppOptions {
   /**
-   * The store and the participant registry for the room routes (#6). `startServer` always
+   * The store and the participant registry for the room routes (#6) and the session routes
+   * (#7), and the clock for the session routes (default `Date.now`). `startServer` always
    * gives them; without them the app has only its health endpoint (tests of errors and
    * validation build such apps).
    */
-  rooms?: RoomRoutesDeps;
+  rooms?: RoomRoutesDeps & { now?: () => number };
 }
 
 /**
@@ -107,7 +109,10 @@ export function buildParticipantApp(options: ParticipantAppOptions = {}): Fastif
     status: 'ok',
     port: 'participant',
   }));
-  if (options.rooms) registerRoomRoutes(app, options.rooms);
+  if (options.rooms) {
+    registerRoomRoutes(app, options.rooms);
+    registerSessionRoutes(app, options.rooms);
+  }
   return app;
 }
 
@@ -147,7 +152,10 @@ export interface RunningServer {
 }
 
 export interface StartOptions {
-  /** The store's clock, milliseconds since the epoch. Default `Date.now`. */
+  /**
+   * The server's clock, milliseconds since the epoch: the store's, and the session routes'
+   * (`emptySince` when the last person leaves). Default `Date.now`.
+   */
   now?: () => number;
   /** Where unexpected request errors are written (default: stderr); tests capture it. */
   logError?: ErrorLogger;
@@ -183,7 +191,7 @@ export async function startServer(config: ServerConfig, options: StartOptions = 
   const store = openServerStore(databaseFile(config.dataDir), options);
   const participants = createParticipantRegistry();
   const { logError } = options;
-  const participantApp = buildParticipantApp({ logError, rooms: { store, participants } });
+  const participantApp = buildParticipantApp({ logError, rooms: { store, participants, now: options.now } });
   const hostApp = buildHostApp({ logError });
   const closeBoth = () =>
     Promise.all([participantApp.close(), hostApp.close()]).then(() => undefined);

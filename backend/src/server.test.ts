@@ -126,8 +126,12 @@ describe('port separation', () => {
     // The room routes (#6) are on the participant port, and only there.
     expect(participantUrls).toContain('/api/rooms/:joinToken');
     expect(participantUrls).toContain('/api/rooms/:joinToken/join');
+    // So are the session routes (#7).
+    expect(participantUrls).toContain('/api/session');
+    expect(participantUrls).toContain('/api/session/me');
     for (const route of hostRoutes) {
       expect(route.url.startsWith('/api/rooms'), route.url).toBe(false);
+      expect(route.url.startsWith('/api/session'), route.url).toBe(false);
     }
     expect(hostRoutes.map((route) => route.url)).toContain('/api/host/health');
     for (const route of participantRoutes) {
