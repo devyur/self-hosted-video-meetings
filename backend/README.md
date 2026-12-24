@@ -3,8 +3,9 @@
 The server that runs on the host's Windows PC: Node.js, TypeScript and Fastify. So far it
 starts one process with two HTTP servers, each with a health endpoint, keeps rooms and
 host settings in a SQLite file (see "Data folder"), and serves room preview and joining
-(see "Rooms: preview and joining") and the session endpoints (see "Sessions") on the
-participant port; the host API and the WebSocket come in later issues.
+(see "Rooms: preview and joining"), the session endpoints (see "Sessions") and live events
+over a WebSocket (see "Live events") on the participant port; the host API comes in later
+issues.
 
 ```sh
 npm install
@@ -221,7 +222,7 @@ link; the port's own `http://127.0.0.1:<port>` is used instead. It is one functi
 **Participants are kept in memory only** (`src/participants.ts`), never in `meetings.db`. A
 restart empties every room (rooms themselves stay), and session tokens issued before it
 stop working. The registry is `RunningServer.participants`, used by joining, the session
-endpoints (#7) and, later, the WebSocket (#8):
+endpoints (#7) and the WebSocket (#8):
 
 ```ts
 const { participant, sessionToken } = server.participants.add(roomId, { displayName, micOn, camOn });
@@ -289,8 +290,112 @@ leave. Two leaves with the same token at once both get 204, and only one does an
 the room was deleted from the store, the leave still removes the person (`setEmptySince`
 returning `false` is fine).
 
-No events are sent to the others yet (`participant-updated`, `participant-left`), and
-sessions don't end on a timer: both come with the WebSocket (#8).
+The removal itself is `events.endSession` (`src/events.ts`), the same path a session's grace
+period takes when it runs out (see "Live events"); a leave also sends `participant-left` to
+the others and closes the leaver's socket with 4001. A successful `PATCH` sends
+`participant-updated` to everyone in the room.
+
+## Live events
+
+A WebSocket on the participant port (#8), `/api/session/events`, as `openapi.yaml`
+(`sessionEvents`, `ClientSocketMessage`, `ServerSocketMessage`, `SessionEvent`) and the
+frontend mock's events describe them. It uses `@fastify/websocket` (`ws` underneath; see
+`_docs/stack.md`), registered on the participant app only, in its own scope. The code is in
+`src/events.ts`: the route, and the hub (`RunningServer.events`) that knows which session
+has an authenticated socket and runs the timers.
+
+**Handshake.** `GET /api/session/events` with `Upgrade: websocket` switches protocols
+(101). A plain `GET` gets 400 `invalid_input` ("Open this address as a WebSocket."), other
+methods the usual 404. The host port has no such route: an upgrade there is never switched,
+and a plain request is a 404. An upgrade to any other path or method on the participant port
+gets the usual 404 too (a root `onRequest` hook; the plugin alone would switch and then
+close it), and the connection is closed after the answer. An upgrade that arrives while the
+server stops is never switched (503, or the connection is closed).
+
+The token is never read from the URL, a header or a cookie. The first message must be a
+text frame holding exactly `{"type":"auth","token":"<string>"}`, no other fields, within
+`SOCKET_AUTH_TIMEOUT_MS` (5 s). The token goes through `participants.findBySessionToken` as
+sent: exact, case-sensitive, no trimming. On success the server sends `{"type":"ready"}`,
+and nothing before it. Anything else closes the socket and sends nothing:
+
+| Close code | When |
+| --- | --- |
+| 1001 | the server is stopping |
+| 1008 | after `ready`: not JSON, not an object, no or an unknown `type`, a binary frame, a second `auth` |
+| 1009 | a message over 256 KiB (`MAX_SOCKET_MESSAGE_BYTES`, `ws`'s `maxPayload`), before or after `ready` |
+| 4001 | before `ready`: no message in time, not JSON, binary, not an object, a `type` other than `auth` (`ping` too), no `token`, a non-string token, an extra field, or a token that is unknown, altered, padded, has left, has timed out or is from before a restart. Also the leaver's socket after `DELETE /api/session` |
+| 4004 | the token's room was deleted from the store (even while the registry lists the person) |
+| 4008 | no `ping` for `SOCKET_PING_TIMEOUT_MS` (60 s), counted from `ready` and reset by each ping only |
+| 4009 | the same session authenticated a newer socket |
+
+After `ready`, each `ping` gets one `pong`, in order. `media-offer`, `media-answer`,
+`media-candidate` and `media-preference` are accepted and ignored (no answer, no close)
+until #24. Nothing a client sends is ever logged: not the token, not the message text, not
+the upgrade URL. An unexpected error while handling a message logs the route and the error
+only, and the socket is dropped (an abnormal close; the client reconnects).
+
+**Events.** Only sockets that have received `ready` get events, and only about their own
+room. Each receiver gets its own copy, with `isSelf` from its point of view
+(`toParticipant` in `src/snapshot.ts`, as in the snapshot), in the order the changes
+happened. There is no replay: the client calls `GET /api/session` after every `ready`.
+
+- `participant-joined` (the full `Participant`): from the join, in the same synchronous
+  step right after the person is added (`events.joined`), to everyone else in the room;
+  never to the joiner.
+- `participant-updated`: from `PATCH /api/session/me`, after its second token check and
+  the registry update (`events.updated`), to everyone in the room, the sender included,
+  with the person as they are now (trimmed name). Also when the values didn't change; a
+  refused `PATCH` sends nothing.
+- `participant-left` (`participantId`): from the removal path below, to everyone left in
+  the room.
+
+**One removal path.** `events.endSession(token)` is used by `DELETE /api/session` (in its
+`onRequest` hook) and by the grace period's end. With no `await` anywhere: look the token
+up, set the room's `emptySince` if this is the last person, `participants.remove` (which
+ends the token), send `participant-left` to the others, close the person's socket with
+4001. A second call with the same token finds nobody and does nothing, so a leave and a
+timeout can't both act. If the `emptySince` write throws, nothing has changed and nothing
+was sent: a leave answers 500 (the person keeps a working token and socket); at the grace
+end it is logged (without the token) and the grace timer starts again.
+
+**Grace period and reconnecting.** A session's grace timer (`SESSION_GRACE_MS`, 30 s) runs
+whenever it has no authenticated socket: from the join until its first `ready`, and from
+each time its socket closes for any reason (closed by the client, network drop, 4008, 1008,
+1009, dropped as too slow) until a new `ready`. When it runs out, the session ends through
+the removal path. Until then the person is still in the room: counted in
+`participantCount` and capacity, in others' snapshots, and able to `PATCH` (the others get
+`participant-updated`) and `DELETE`. A new socket with the same token within the grace
+period gets `ready`, the timer is cancelled, and nobody else hears anything; after it,
+`auth` closes 4001 and `GET`/`PATCH` give 401.
+
+**Two sockets.** When a second socket authenticates for a session that already has one, the
+older is closed with 4009 and the newer gets `ready` and from then on the events. No event
+is sent and no grace timer starts, since the session never lost its socket.
+
+**Slow clients.** If a socket's unsent data (`bufferedAmount`) is over
+`MAX_SOCKET_BUFFERED_BYTES` (1 MiB) after a send, the socket is terminated at once (no close
+handshake) and its grace timer starts; the client sees an abnormal close and reconnects.
+The others keep receiving. Limits on the number of sockets and on message rate come with
+#36.
+
+**Stopping.** `stop()` (the participant app's `preClose`) cancels every auth, ping and grace
+timer, closes every socket with 1001, terminates those that haven't answered within
+`STOP_CLOSE_WAIT_MS` (500 ms), then the ports and the database close. No `participant-left`
+is sent, and nothing writes to the store afterwards. Participants are in memory only, so
+after a restart an old token's `auth` closes 4001.
+
+`events.closeRoom(roomId, code)` closes every socket of a room with a code; #15 and #17 use
+it with 4004 when a room is cleaned up or deleted.
+
+**Timings.** The defaults come from `src/shared/rules.ts` (the frontend's socket client, #10,
+will use `SOCKET_PING_INTERVAL_MS`, 20 s). `startServer`'s `socketTimings` option overrides
+the server-side ones, so tests run in milliseconds:
+
+```ts
+await startServer(config, {
+  socketTimings: { authTimeoutMs: 100, pingTimeoutMs: 200, graceMs: 150, maxBufferedBytes: 64 * 1024 },
+});
+```
 
 ## Layout
 
@@ -304,8 +409,10 @@ src/
   rooms.ts        GET /api/rooms/{joinToken} and POST .../join (participant port), mediaConfig
   session.ts      GET /api/session, PATCH /api/session/me, DELETE /api/session (participant
                   port), reading the session token
+  events.ts       the WebSocket /api/session/events (participant port) and its hub: auth,
+                  ping, events, the removal path (endSession), grace timers, stop
   snapshot.ts     buildSessionSnapshot (the SessionSnapshot for join and GET /api/session),
-                  joinUrlFor
+                  toParticipant (also for events), joinUrlFor
   participants.ts the in-memory participant registry and session tokens
   errors.ts       ApiError, the code-to-status table, default messages, unwrap()
   error-handler.ts  turns every error, unknown path and bad body into an Error response
@@ -317,7 +424,9 @@ src/
   shared/         meeting rules (rules.ts), used by the frontend's mock, by store/ (join
                   tokens, default settings) and by the server's endpoints (joining
                   uses checkDisplayName and checkRoomCapacity, renaming
-                  checkDisplayName):
+                  checkDisplayName, the WebSocket the socket timings
+                  SOCKET_AUTH_TIMEOUT_MS, SOCKET_PING_TIMEOUT_MS and SESSION_GRACE_MS;
+                  SOCKET_PING_INTERVAL_MS is the client's):
                   browser-safe, imports nothing outside itself; boundary.test.ts checks
                   that. Its tests run with this folder's npm test
   *.test.ts       tests next to the code they test
@@ -330,9 +439,10 @@ vitest.config.ts      test settings
 Tests start the server with port 0 (any free port), so they never collide with a running
 copy on 8443 and 8444. Each test uses its own temp data folder, and closes every database it
 opened before the folder is removed (Windows refuses to delete an open file); the store
-tests do it in an `afterEach`, the server, room and session tests stop every server they started in
-an `afterEach` (so also when a test fails), and the CLI tests wait for their child
-processes to exit. This matters beyond a clean temp folder: on Node 24 for Windows,
+tests do it in an `afterEach`, the server, room, session and events tests stop every server
+they started in an `afterEach` (so also when a test fails; the events tests close every
+socket first), and the CLI tests wait for their child processes to exit. The events tests
+use real sockets with millisecond timings from `socketTimings`, never fake timers. This matters beyond a clean temp folder: on Node 24 for Windows,
 `fs.rmSync` on a folder still in use can crash the Vitest worker (0xC0000409, seen with a
 CJK folder name) instead of failing the test. New tests use ASCII temp folder names; the
 store tests already cover non-ASCII paths. The test that sends SIGINT and SIGTERM to a child process is skipped

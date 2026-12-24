@@ -11,9 +11,10 @@ chat and file sharing; files stay on the host PC.
 - API contract: `openapi.yaml`.
 - Backend: server starts on its two ports with health checks; every error follows the
   API contract; meeting rules shared with the frontend's mock; rooms and settings stored in
-  SQLite; the participant port answers room preview and join, and the session endpoints
-  (read the room's state, rename and mic/camera, leave). Live events, the host API and the
-  frontend's connection to the server are still to come (`backend/`). Work is tracked in
+  SQLite; the participant port answers room preview and join, the session endpoints
+  (read the room's state, rename and mic/camera, leave), and sends live room events over
+  the WebSocket (who joins, changes and leaves; a dropped session ends after 30 seconds).
+  The host API and the frontend's connection to the server are still to come (`backend/`). Work is tracked in
   [GitHub issues](../../issues).
 
 ## Where to look
@@ -24,7 +25,7 @@ chat and file sharing; files stay on the host PC.
 | `_docs/specs.md` | Specification: features, connectivity, architecture, security |
 | `openapi.yaml` | The API between the browser app and the host server |
 | `frontend/` | React + TypeScript app; see `frontend/README.md` to run it |
-| `backend/` | Node.js + TypeScript server (two ports, room preview, join and sessions so far); see `backend/README.md` |
+| `backend/` | Node.js + TypeScript server (two ports, room preview, join, sessions and live events so far); see `backend/README.md` |
 
 ## Run the frontend
 

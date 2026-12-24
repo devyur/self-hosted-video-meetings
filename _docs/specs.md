@@ -84,6 +84,12 @@ subscription.
     changed later.
 -   Participants can change their display name during a meeting without
     leaving. No notification is required.
+-   A participant whose connection drops keeps their place in the room
+    for 30 seconds: the others still see their tile and the seat stays
+    taken. If they reconnect within that time, nobody notices. After it,
+    they are removed as if they had left, and they rejoin through the
+    pre-join screen. This also applies to someone whose browser closes
+    or crashes without leaving.
 
 ### Rooms
 
@@ -368,7 +374,10 @@ following boundaries keep such a change local:
     packet loss, and network quality.
 -   When a connection is poor, prefer keeping audio over video.
 -   If a participant temporarily loses internet connectivity, attempt
-    reconnection quickly and allow them to rejoin.
+    reconnection quickly and allow them to rejoin. The server keeps a
+    disconnected participant in the room for a 30-second grace period
+    (a Wi-Fi to mobile switch or a page reload fits in it); after that
+    they are removed, the others are told they left, and they rejoin.
 -   If the host server crashes or becomes unavailable, participants
     should see a connection-lost state.
 -   The host application should attempt to restart the server
