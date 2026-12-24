@@ -4,5 +4,6 @@ import { afterEach } from 'vitest';
 
 afterEach(() => {
   cleanup();
-  localStorage.clear();
+  // Not defined in files that run in the Node environment (realServer.test.ts).
+  if (typeof localStorage !== 'undefined') localStorage.clear();
 });
