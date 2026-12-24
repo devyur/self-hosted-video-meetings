@@ -17,4 +17,4 @@ the backend and connects it to the frontend before the next slice starts.
 | #23–#28 | Media: SFU choice, signaling, browser connection, quality, active speaker, reconnection |
 | #32 | Serve the built frontend from the server (done before #29–#31) |
 | #29–#31 | Windows launcher, setup guides, final test |
-| #33–#35 | Follow-ups from QA on #4, #5 and #6: refuse unsafe integers in path and query values, test that store writes wait for a locked database, refuse invisible and control characters in display names |
+| #33–#36 | Follow-ups from QA and grooming on #4–#8: refuse unsafe integers in path and query values, test that store writes wait for a locked database, refuse invisible and control characters in display names, limit WebSocket connections and message rate |
